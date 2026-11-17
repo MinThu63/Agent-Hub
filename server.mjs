@@ -3,7 +3,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -61,7 +62,7 @@ async function readState() {
   }
   return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees };
 }
-const publicAgent = a => ({ name: a.name, h: 'claude', status: a.status, task: a.task, req: a.req || null, error: a.error || null,
+const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
   prompt: a.prompt, log: a.log.slice(-40), reply: a.reply || '' });
 const addLog = (a, text) => { if (a.log[a.log.length - 1]?.text !== text) a.log.push({ t: Date.now(), text }); };
 
@@ -81,17 +82,83 @@ const toolLabel = (n, i) => ({
   Read: `Read ${i.file_path}`, MultiEdit: `Edit ${i.file_path}`,
 }[n] || n);
 
-async function startAgent(branch, prompt) {
+// Ask the user (via the graph) to allow/deny an action. Resolves true/false.
+const askUser = (a, tool, text) => new Promise(resolve => {
+  const id = Math.random().toString(36).slice(2);
+  a.status = 'waiting'; a.task = text; a.req = { id, tool, text };
+  addLog(a, '⏸ Asked permission: ' + text);
+  pending.set(id, ok => {
+    pending.delete(id); a.req = null; a.status = 'running';
+    a.task = ok ? 'Running approved action' : 'Action denied';
+    addLog(a, ok ? '✅ You allowed it' : '⛔ You denied it');
+    broadcast(); resolve(ok);
+  });
+  broadcast();
+});
+
+// Gemini CLI driven over ACP (Agent Client Protocol): JSON-RPC lines on stdio.
+const GEMINI_MODEL = /^[\w.-]+$/.test(process.env.GEMINI_MODEL || '') ? process.env.GEMINI_MODEL : 'gemini-3.1-flash-lite';
+async function runGemini(a, dir, prompt) {
+  const p = spawn(`gemini --acp --skip-trust -m ${GEMINI_MODEL}`, { cwd: dir, shell: true, env: process.env, windowsHide: true });
+  const kill = () => { try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F']); } catch {} p.kill(); };
+  a.ctl.signal.addEventListener('abort', kill);
+  let stderr = '', text = '', nextId = 0; const waiting = new Map();
+  p.stderr.on('data', d => { stderr = (stderr + d).slice(-600); });
+  const out = m => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+  const call = (method, params) => new Promise((resolve, reject) => {
+    const id = ++nextId; waiting.set(id, { resolve, reject }); out({ id, method, params });
+  });
+  const exited = new Promise((_, reject) => p.on('exit', code => {
+    for (const w of waiting.values()) w.reject(new Error(a.ctl.signal.aborted ? 'Stopped' : `Gemini exited (${code}) ${stderr.trim().slice(-200)}`));
+    reject(new Error('exited'));
+  }));
+  exited.catch(() => {});
+  readline.createInterface({ input: p.stdout }).on('line', async line => {
+    let m; try { m = JSON.parse(line); } catch { return; }
+    if (m.method === undefined && m.id && waiting.has(m.id)) {
+      const w = waiting.get(m.id); waiting.delete(m.id);
+      return m.error ? w.reject(new Error(m.error.message || 'Gemini error')) : w.resolve(m.result);
+    }
+    if (m.method === 'session/request_permission') {
+      const opts = m.params.options || [], tc = m.params.toolCall || {};
+      const ok = await askUser(a, tc.kind || 'tool', tc.title || 'Gemini action');
+      const pick = ok ? opts.find(o => o.kind === 'allow_once') : opts.find(o => o.kind === 'reject_once');
+      return out({ id: m.id, result: { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } } });
+    }
+    if (m.method === 'session/update') {
+      const u = m.params.update || {};
+      if (u.sessionUpdate === 'tool_call') { a.task = u.title || 'Working'; addLog(a, '🔧 ' + a.task); broadcast(); }
+      else if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') {
+        text += u.content.text; a.task = text.replace(/\s+/g, ' ').trim().slice(0, 60); broadcast();
+      }
+    } else if (m.id !== undefined && m.method) out({ id: m.id, error: { code: -32601, message: 'Not supported' } });
+  });
+  try {
+    await Promise.race([call('initialize', { protocolVersion: 1, clientCapabilities: {} }), exited]);
+    await Promise.race([call('authenticate', { methodId: 'gemini-api-key' }), exited]);
+    const ns = await Promise.race([call('session/new', { cwd: dir, mcpServers: [] }), exited]);
+    await call('session/set_mode', { sessionId: ns.sessionId, modeId: 'autoEdit' }).catch(() => {}); // edits auto-allowed; shell still asks
+    text = ''; // drop internal chunks (e.g. mode-change notice) emitted before the real answer
+    await Promise.race([call('session/prompt', { sessionId: ns.sessionId, prompt: [{ type: 'text', text: prompt }] }), exited]);
+    a.reply = text.trim(); if (a.reply) addLog(a, '💬 ' + a.reply.slice(0, 400));
+  } finally { a.ctl.signal.removeEventListener('abort', kill); kill(); }
+}
+
+async function startAgent(branch, prompt, harness = 'claude') {
   if (agents.has(branch)) throw new Error(`Agent already exists on ${branch}`);
+  if (!['claude', 'gemini'].includes(harness)) throw new Error('Unknown agent type');
+  if (harness === 'gemini' && !process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set for the server');
   const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
   fs.mkdirSync(WT_ROOT, { recursive: true });
   const exists = (await git(['branch', '--list', branch])).length > 0;
   await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, MAIN]);
-  const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, log: [], reply: '', ctl: new AbortController() };
+  const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, h: harness, log: [], reply: '', ctl: new AbortController() };
   agents.set(branch, a); broadcast();
 
   (async () => {
     try {
+      if (harness === 'gemini') await runGemini(a, dir, prompt);
+      else {
       const q = query({
         prompt,
         options: {
@@ -125,10 +192,11 @@ async function startAgent(branch, prompt) {
           a.reply = m.result || '';
         }
       }
+      }
       // commit any leftover work so it shows on the graph
       if ((await git(['status', '--porcelain'], dir)).length) {
         await git(['add', '-A'], dir);
-        await git(['-c', 'user.name=Claude Agent', '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${prompt.slice(0, 60)}`], dir);
+        await git(['-c', `user.name=${harness === 'gemini' ? 'Gemini' : 'Claude'} Agent`, '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${prompt.slice(0, 60)}`], dir);
       }
       a.status = 'done'; a.task = 'Finished';
     } catch (e) {
@@ -142,7 +210,7 @@ async function startAgent(branch, prompt) {
 async function action(msg) {
   const { type, branch } = msg;
   switch (type) {
-    case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim());
+    case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim(), msg.harness || 'claude');
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
     case 'stop': agents.get(branch)?.ctl.abort(); return;
     case 'commit': {

@@ -68,9 +68,12 @@
 <dialog id="dlg">
   <form method="dialog" id="form">
     <b style="font-size:15px">New agent</b>
+    <label>Agent</label>
+    <select id="fHarness" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit">
+      <option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option></select>
     <label>Branch name (its own worktree)</label>
     <input id="fBranch" placeholder="feat/login" required pattern="[A-Za-z0-9._/-]+">
-    <label>Task for Claude</label>
+    <label>Task</label>
     <textarea id="fPrompt" placeholder="Describe what the agent should do" required></textarea>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
       <button type="button" id="cancel">Cancel</button><button class="pri" value="go">Start</button>
@@ -80,7 +83,7 @@
 
 <script>
 const LANE_COLOR=['#8a91a0','#4da3ff','#f472b6','#34d399','#fbbf24','#a78bfa','#fb923c'];
-const HARNESS={claude:{c:'#d97757',l:'C'}};
+const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'}};
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
 let S=null, ws;
 const OPEN=new Set();
@@ -181,7 +184,7 @@ addEventListener('resize',render);
 
 $('#newBtn').onclick=()=>$('#dlg').showModal();
 $('#cancel').onclick=()=>$('#dlg').close();
-$('#form').onsubmit=()=>{send({type:'start',branch:$('#fBranch').value,prompt:$('#fPrompt').value});$('#fBranch').value='';$('#fPrompt').value=''};
+$('#form').onsubmit=()=>{send({type:'start',harness:$('#fHarness').value,branch:$('#fBranch').value,prompt:$('#fPrompt').value});$('#fBranch').value='';$('#fPrompt').value=''};
 connect();
 </script>
 </body>

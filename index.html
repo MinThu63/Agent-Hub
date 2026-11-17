@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Graph</title>
+<style>
+  :root{--bg:#0f1115;--panel:#171a21;--line:#2a2f3a;--text:#e6e8ee;--dim:#8a91a0;
+    --run:#4da3ff;--wait:#ffb020;--done:#3ecf8e;--idle:#6b7280;--accent:#a78bfa}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 system-ui,Segoe UI,sans-serif;display:flex;height:100vh;overflow:hidden}
+  aside{width:300px;background:var(--panel);border-right:1px solid var(--line);padding:12px;overflow:auto;flex:none}
+  h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 8px}
+  main{flex:1;overflow:auto;position:relative}
+  .sess{padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
+  .sess .t{font-weight:600}.sess .m{color:var(--dim);font-size:12px;margin-top:2px;word-break:break-word}
+  .sess.wait{border-color:var(--wait)}
+  .badge{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+  .s-running{background:var(--run)}.s-waiting{background:var(--wait)}.s-done{background:var(--done)}.s-idle{background:var(--idle)}
+  .bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:12px;align-items:center}
+  .bar b{font-size:15px}.bar span{color:var(--dim)}
+  .bar .sp{flex:1}
+  .row{cursor:pointer}.row:hover rect.hit{fill:#ffffff0a}.row.flash rect.hit{fill:#a78bfa33}
+  .menu{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;z-index:20;min-width:150px;box-shadow:0 8px 24px #0008}
+  .menu div{padding:6px 10px;border-radius:5px;cursor:pointer}.menu div:hover{background:#ffffff14}.menu .d{color:#ff6b6b}
+  button{background:#232734;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer;font:inherit}
+  button:hover{border-color:var(--accent)}
+  button.ok{border-color:var(--done);color:var(--done)}button.no{border-color:#ff6b6b;color:#ff6b6b}
+  button.pri{background:var(--accent);border-color:var(--accent);color:#111;font-weight:600}
+  .req{display:flex;gap:6px;margin-top:6px}
+  .toast{position:fixed;bottom:16px;right:16px;background:var(--panel);border:1px solid var(--line);padding:8px 14px;border-radius:8px;z-index:30;max-width:360px}
+  dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:18px;width:420px}
+  dialog::backdrop{background:#000a}
+  label{display:block;margin:10px 0 4px;color:var(--dim)}
+  input,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit}
+  textarea{height:90px;resize:vertical}
+  .conn{font-size:11px}.conn.off{color:#ff6b6b}.conn.on{color:var(--done)}
+  .empty{color:var(--dim);padding:40px;text-align:center}
+  .toast.err{border-color:#ff6b6b;color:#ffb3b3}
+  .sess{cursor:pointer}.sess.open{border-color:var(--accent)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:10px;padding:1px 8px}
+  .chip i{width:8px;height:8px;border-radius:50%;display:inline-block}
+  .detail{margin-top:8px;border-top:1px solid var(--line);padding-top:8px;cursor:default}
+  .detail .p{color:var(--dim);font-style:italic;margin-bottom:6px}
+  .log{max-height:220px;overflow:auto;font-size:12px}
+  .log div{padding:3px 0;border-bottom:1px dashed #ffffff10;word-break:break-word;white-space:pre-wrap}
+  .reply{margin-top:8px;background:var(--bg);border:1px solid var(--done);border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:200px;overflow:auto}
+  .hint{color:var(--dim);font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<aside>
+  <button class="pri" id="newBtn" style="width:100%;padding:8px">+ New agent</button>
+  <h2>Agents</h2><div id="sessions"><div class="m" style="color:var(--dim)">No agents yet.</div></div>
+  <h2>Legend</h2>
+  <div><span class="badge s-running"></span>running</div>
+  <div><span class="badge s-waiting"></span>waiting for you</div>
+  <div><span class="badge s-done"></span>done</div>
+  <div><span class="badge s-idle"></span>idle / stopped</div>
+  <p style="color:var(--dim);margin-top:14px">Right-click a worktree or commit for git actions.</p>
+</aside>
+<main>
+  <div class="bar"><b id="repo">…</b><span id="sub"></span><span class="chips" id="chips"></span><span class="sp"></span><span class="conn off" id="conn">connecting…</span></div>
+  <svg id="g"></svg>
+</main>
+
+<dialog id="dlg">
+  <form method="dialog" id="form">
+    <b style="font-size:15px">New agent</b>
+    <label>Branch name (its own worktree)</label>
+    <input id="fBranch" placeholder="feat/login" required pattern="[A-Za-z0-9._/-]+">
+    <label>Task for Claude</label>
+    <textarea id="fPrompt" placeholder="Describe what the agent should do" required></textarea>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button type="button" id="cancel">Cancel</button><button class="pri" value="go">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const LANE_COLOR=['#8a91a0','#4da3ff','#f472b6','#34d399','#fbbf24','#a78bfa','#fb923c'];
+const HARNESS={claude:{c:'#d97757',l:'C'}};
+const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
+let S=null, ws;
+const OPEN=new Set();
+
+const $=s=>document.querySelector(s);
+const NS='http://www.w3.org/2000/svg';
+const el=(t,a={},p)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const toast=(m,err)=>{const d=document.createElement('div');d.className='toast'+(err?' err':'');d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),err?6000:3500)};
+const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
+const X=l=>70+l*120, ROW=42, NOWH=170;
+
+function connect(){
+  ws=new WebSocket(`ws://${location.host}`);
+  ws.onopen=()=>{$('#conn').textContent='● live';$('#conn').className='conn on'};
+  ws.onclose=()=>{$('#conn').textContent='● disconnected';$('#conn').className='conn off';setTimeout(connect,1500)};
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='state'){S=m.state;render()}else if(m.type==='toast')toast(m.msg,m.error)};
+}
+
+function render(){
+  if(!S)return;
+  const lane=b=>Math.max(0,S.lanes.indexOf(b));
+  const col=b=>LANE_COLOR[lane(b)%LANE_COLOR.length];
+  const svg=$('#g');svg.innerHTML='';
+  const H=NOWH+S.commits.length*ROW+40, W=Math.max(900,X(S.lanes.length)+560);
+  svg.setAttribute('width',W);svg.setAttribute('height',H);
+  $('#repo').textContent=S.repo;
+  $('#chips').innerHTML=S.lanes.map(b=>`<span class="chip"><i style="background:${col(b)}"></i>${esc(b)}</span>`).join('');
+  if(!S.worktrees.some(w=>w.agent))el('text',{x:X(S.lanes.length)+10,y:64,fill:'#8a91a0','font-size':12},svg).textContent='No agents running — click “+ New agent” to start one on its own branch.';
+
+  S.lanes.forEach((b,l)=>el('line',{x1:X(l),x2:X(l),y1:NOWH-10,y2:H-20,stroke:'#ffffff0d','stroke-width':2},svg));
+  el('text',{x:16,y:22,fill:'#8a91a0','font-size':11,'letter-spacing':'.08em'},svg).textContent='NOW — WORKTREES';
+
+  S.worktrees.forEach(w=>{
+    const x=X(lane(w.br)),a=w.agent,g=el('g',{style:'cursor:pointer'},svg),c=a?HARNESS[a.h].c:'#444';
+    if(a&&a.status==='running'){const r=el('circle',{cx:x,cy:60,r:20,fill:'none',stroke:'var(--run)','stroke-width':2},g);
+      el('animate',{attributeName:'r',values:'18;26;18',dur:'1.6s',repeatCount:'indefinite'},r);
+      el('animate',{attributeName:'opacity',values:'1;0;1',dur:'1.6s',repeatCount:'indefinite'},r)}
+    el('circle',{cx:x,cy:60,r:16,fill:c},g);
+    el('text',{x,y:65,'text-anchor':'middle',fill:'#fff','font-weight':700,'font-size':14},g).textContent=a?HARNESS[a.h].l:'·';
+    if(a)el('circle',{cx:x+12,cy:48,r:5,fill:`var(--${SC[a.status]})`,stroke:'#0f1115','stroke-width':2},g);
+    el('text',{x,y:94,'text-anchor':'middle',fill:'#e6e8ee','font-size':11},g).textContent=w.br+(w.dirty?` •${w.dirty}`:'');
+    if(a)el('text',{x,y:108,'text-anchor':'middle',fill:'#8a91a0','font-size':10},g).textContent=a.task.slice(0,18);
+    g.oncontextmenu=e=>{e.preventDefault();menu(e,wtActions(w))};
+    if(a)g.onclick=()=>{OPEN.has(w.br)?OPEN.delete(w.br):OPEN.add(w.br);render();document.querySelector(`[data-card="${CSS.escape(w.br)}"]`)?.scrollIntoView({block:'nearest'})};
+    if(a&&a.req){const fo=el('foreignObject',{x:x-55,y:114,width:110,height:30},g);
+      fo.innerHTML=`<div xmlns="http://www.w3.org/1999/xhtml" class="req" style="margin:0;justify-content:center"><button class="ok">Allow</button><button class="no">Deny</button></div>`;
+      fo.querySelector('.ok').onclick=()=>send({type:'resolve',id:a.req.id,allow:true});
+      fo.querySelector('.no').onclick=()=>send({type:'resolve',id:a.req.id,allow:false})}
+    if(a&&a.status==='done'&&w.br!==S.main){const fo=el('foreignObject',{x:x-35,y:114,width:70,height:30},g);
+      fo.innerHTML=`<div xmlns="http://www.w3.org/1999/xhtml" style="text-align:center"><button class="ok">Merge</button></div>`;
+      fo.querySelector('button').onclick=()=>send({type:'merge',branch:w.br})}
+  });
+  el('line',{x1:0,x2:W,y1:NOWH-14,y2:NOWH-14,stroke:'#2a2f3a'},svg);
+
+  const pos={};S.commits.forEach((c,i)=>pos[c.id]={x:X(lane(c.br)),y:NOWH+i*ROW+10});
+  S.commits.forEach(c=>c.p.forEach(pid=>{const a=pos[c.id],b=pos[pid];if(!b)return;
+    const d=a.x===b.x?`M${a.x} ${a.y}V${b.y}`:`M${a.x} ${a.y}C${a.x} ${a.y+ROW*.8} ${b.x} ${b.y-ROW*.8} ${b.x} ${b.y}`;
+    el('path',{d,stroke:col(c.br),'stroke-width':2.5,fill:'none'},svg)}));
+  const tx=X(S.lanes.length)+10;
+  S.commits.forEach(c=>{const p=pos[c.id],g=el('g',{class:'row','data-id':c.id},svg);
+    el('rect',{class:'hit',x:0,y:p.y-ROW/2,width:W,height:ROW,fill:'transparent'},g);
+    el('circle',{cx:p.x,cy:p.y,r:6,fill:'#0f1115',stroke:col(c.br),'stroke-width':3},g);
+    const mt=el('text',{x:tx,y:p.y+4,fill:'#e6e8ee','font-size':13},g);mt.textContent=c.msg.length>52?c.msg.slice(0,52)+'…':c.msg;
+    el('title',{},g).textContent=`${c.msg}\n${c.author} · ${c.when}`;
+    el('text',{x:tx+380,y:p.y+4,fill:'#8a91a0','font-size':11,'font-family':'monospace'},g).textContent=`${c.id}  ${c.br}  ${c.when}`;
+    g.oncontextmenu=e=>{e.preventDefault();menu(e,commitActions(c))}});
+  if(!S.commits.length)el('text',{x:16,y:NOWH+30,fill:'#8a91a0'},svg).textContent='No commits yet — make an initial commit in the repo.';
+
+  const ags=S.worktrees.filter(w=>w.agent);
+  $('#sessions').innerHTML=ags.length?ags.map(w=>{const a=w.agent;
+    const open=OPEN.has(w.br);
+    return `<div class="sess ${a.status==='waiting'?'wait':''} ${open?'open':''}" data-card="${esc(w.br)}" data-toggle="${esc(w.br)}"><div class="t"><span class="badge s-${SC[a.status]}"></span>${esc(w.br)} <span style="float:right;color:var(--dim)">${open?'▾':'▸'}</span></div>
+    <div class="m">${esc(a.task)}</div>
+    ${open?`<div class="detail" data-nt="1"><div class="p">“${esc(a.prompt)}”</div><div class="log">${a.log.map(l=>`<div>${esc(l.text)}</div>`).join('')||'<div style="color:var(--dim)">No activity yet</div>'}</div>${a.reply&&!a.log.some(l=>l.text.includes(a.reply.slice(0,80)))?`<div class="reply">${esc(a.reply)}</div>`:''}</div>`:''}
+    ${a.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}
+    ${a.status==='running'||a.status==='waiting'?`<div class="req"><button data-stop="${esc(w.br)}">Stop</button></div>`:''}</div>`}).join(''):'<div style="color:var(--dim)">No agents yet.</div>';
+  document.querySelectorAll('[data-toggle]').forEach(c=>c.onclick=e=>{if(e.target.closest('button,[data-nt]'))return;const b=c.dataset.toggle;OPEN.has(b)?OPEN.delete(b):OPEN.add(b);render()});
+  document.querySelectorAll('.log').forEach(l=>l.scrollTop=l.scrollHeight);
+  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'}));
+  document.querySelectorAll('[data-stop]').forEach(b=>b.onclick=()=>send({type:'stop',branch:b.dataset.stop}));
+  const n=ags.filter(w=>w.agent.status==='waiting').length;
+  $('#sub').textContent=`${ags.length} agents · ${n} waiting for you`;
+}
+
+function wtActions(w){const a=[{l:'Commit all changes',f:()=>send({type:'commit',branch:w.br,message:prompt('Commit message','manual commit')||'manual commit'})},
+  {l:'Push',f:()=>send({type:'push',branch:w.br})}];
+  if(w.br!==S.main)a.push({l:'Merge into '+S.main,f:()=>send({type:'merge',branch:w.br})},{l:'Rebase on '+S.main,f:()=>send({type:'rebase',branch:w.br})},
+    {l:'Delete branch + worktree',d:1,f:()=>confirm(`Delete ${w.br}?`)&&send({type:'delete',branch:w.br})});
+  return a}
+function commitActions(c){return [{l:'Copy hash',f:()=>navigator.clipboard&&navigator.clipboard.writeText(c.full)}]}
+function menu(e,items){document.querySelectorAll('.menu').forEach(m=>m.remove());
+  const m=document.createElement('div');m.className='menu';m.style.left=e.clientX+'px';m.style.top=e.clientY+'px';
+  items.forEach(i=>{const d=document.createElement('div');d.textContent=i.l;if(i.d)d.className='d';d.onclick=()=>{m.remove();i.f()};m.appendChild(d)});
+  document.body.appendChild(m)}
+addEventListener('click',()=>document.querySelectorAll('.menu').forEach(m=>m.remove()));
+addEventListener('resize',render);
+
+$('#newBtn').onclick=()=>$('#dlg').showModal();
+$('#cancel').onclick=()=>$('#dlg').close();
+$('#form').onsubmit=()=>{send({type:'start',branch:$('#fBranch').value,prompt:$('#fPrompt').value});$('#fBranch').value='';$('#fPrompt').value=''};
+connect();
+</script>
+</body>
+</html>

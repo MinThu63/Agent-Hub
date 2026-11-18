@@ -606,3 +606,9 @@ if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: nod
 try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
 catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
 server.listen(PORT, '127.0.0.1', () => console.log(`Agent Graph → http://localhost:${PORT}  (repo: ${REPO}, main: ${MAIN})`));
+
+// When started by the hub, exit if the hub goes away (so no orphan server keeps a port or agents alive).
+if (process.env.AGENT_GRAPH_PARENT) {
+  const parent = Number(process.env.AGENT_GRAPH_PARENT);
+  setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } }, 3000);
+}

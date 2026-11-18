@@ -130,6 +130,34 @@
   .bfoot{margin:0 18px 16px;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;align-items:center;gap:12px}
   .bar-run{height:5px;border-radius:3px;background:#e7dcc3;overflow:hidden;margin-top:6px}
   .bar-run i{display:block;height:100%;width:40%;background:var(--run);border-radius:3px;animation:slide 1.8s ease-in-out infinite}
+  #legend{position:fixed;top:60px;right:16px;width:440px;max-width:calc(100vw - 32px);max-height:calc(100vh - 80px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:25;padding:14px 18px 16px}
+  #legend .lh{display:flex;align-items:center;justify-content:space-between}
+  #legend .lh b{font:600 17px var(--serif)}
+  #legend .lsec{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 4px}
+  #legend .lrow{display:flex;gap:12px;align-items:center;padding:4px 0}
+  #legend .lrow svg{flex:none}
+  #legend .lrow span{color:var(--text)}#legend .lrow small{display:block;color:var(--dim);font-size:12px}
+  #legend .sw{display:inline-block;width:22px;height:4px;border-radius:2px;margin-right:6px;vertical-align:middle}
+  #legend .lfoot{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+  /* projects */
+  #projbar{display:flex;gap:6px;align-items:center;overflow-x:auto;max-width:56vw}
+  .pj{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:4px 13px;background:var(--bg);color:var(--text);white-space:nowrap;font-weight:500}
+  .pj.on{background:var(--t-accent);border-color:var(--accent);color:#6b1478}
+  .pj.off{color:var(--dim)}
+  .pj.add{padding:4px 11px;font-weight:700;color:var(--accent)}
+  .pj i{font-style:normal;font-size:11px;border-radius:999px;padding:0 7px;line-height:17px}
+  .pj .pn{background:#d97706;color:#fff;font-weight:700}.pj .pz{background:#e7dcc3;color:var(--dim)}
+  #vOverview{overflow:auto}
+  .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;padding:16px 18px}
+  .pcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:6px;cursor:pointer}
+  .pcard:hover{border-color:var(--accent)}.pcard.cur{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+  .pcard .ct{display:flex;gap:8px;align-items:center}.pcard .ct b{font:600 18px var(--serif)}
+  .pcard .path{font:11px monospace;word-break:break-all}
+  .pcard .cs{color:var(--dim);font-size:12px}
+  .pstats{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;margin-top:4px}
+  .pneed{background:var(--t-wait);border:1px solid var(--ring-wait);color:#7c3a06;border-radius:8px;padding:4px 9px;font-weight:600;font-size:13px}
+  .pcard.addcard{border-style:dashed;align-items:center;justify-content:center;min-height:150px;text-align:center;color:var(--accent)}
+  .pcard.addcard b{font:600 17px var(--serif)}
   @keyframes slide{0%{margin-left:-40%}100%{margin-left:100%}}
   @media (prefers-reduced-motion:reduce){.bar-run i{animation:none;margin-left:0}}
 </style>
@@ -137,15 +165,17 @@
 <body>
 <header id="top">
   <b class="logo">Agent Graph</b>
-  <span class="chip" id="repoChip">…</span>
-  <span class="chip" id="agentsChip">0 agents</span>
+  <div id="projbar" aria-label="Projects"></div>
+  <span class="chip" id="agentsChip" hidden>0 agents</span>
   <button class="chip need" id="needChip" hidden></button>
   <span class="sp"></span>
+  <button id="legendBtn" title="What do the symbols mean?">Legend</button>
   <button class="pri" id="newBtn">+ New agent</button>
   <span class="conn off" id="conn">connecting…</span>
 </header>
 <div id="body">
   <nav id="rail" aria-label="Views">
+    <button class="nav" data-view="overview">Projects</button>
     <button class="nav" data-view="command">Command</button>
     <button class="nav" data-view="board">Board</button>
     <button class="nav" data-view="history">History</button>
@@ -157,6 +187,7 @@
     </div>
   </nav>
   <main id="stage">
+    <div class="view" id="vOverview" hidden></div>
     <div class="view" id="vCommand">
       <svg id="orbit"></svg>
       <div id="stripwrap"><svg id="strip"></svg></div>
@@ -175,6 +206,8 @@
   </section>
 </div>
 
+<div id="legend" hidden role="dialog" aria-label="Legend"></div>
+
 <dialog id="dlg">
   <form method="dialog" id="form">
     <b style="font:600 17px var(--serif)">New agent</b>
@@ -192,6 +225,21 @@
   </form>
 </dialog>
 
+<dialog id="projDlg">
+  <form id="projForm">
+    <b style="font:600 17px var(--serif)">Add a project</b>
+    <label>Project folder</label>
+    <input id="pPath" placeholder="C:\Users\you\projects\my-app" required autocomplete="off">
+    <div class="hint">Any folder that is a Git project with at least one commit. Adding it never changes your files.</div>
+    <label>Name (optional)</label>
+    <input id="pName" placeholder="my-app" autocomplete="off">
+    <div id="pErr" class="hint" style="color:var(--danger)" hidden></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button type="button" id="pCancel">Cancel</button><button class="pri" id="pGo" type="submit">Add project</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 const LANE_COLOR=['#7a6f5a','#1d4ed8','#be185d','#15803d','#b45309','#7e22ce','#c2410c'];
 const INK='#2b2417',DIM='#7a6f5a',PAPER='#f5efe3',CARD='#fffaf0',RING='#d6c9ab';
@@ -199,8 +247,10 @@ const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
 const STAT_COL={running:'#1d4ed8',waiting:'#d97706',done:'#15803d',idle:'#9a8f78'};
 const STAT_TXT_SHORT={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
-let S=null, ws;
-let PANEL=null, TAB='chat', FORCE_BOTTOM=false, OPENED_PM=false;
+let S=null, ws;            // S = the state of the CURRENT project (everything below works on S)
+let PROJ={}, CUR=null;     // all projects (id -> {id,name,path,status,error,state}) and the one being viewed
+const OPENED={};           // projects where the PM chat has already been opened once
+let PANEL=null, TAB='chat', FORCE_BOTTOM=false;
 let VIEW='command';
 try{VIEW=localStorage.getItem('ag-view')||'command'}catch{}
 const CH={}, EXP=new Set();
@@ -210,7 +260,8 @@ const NS='http://www.w3.org/2000/svg';
 const el=(t,a={},p)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const toast=(m,err)=>{const d=document.createElement('div');d.className='toast'+(err?' err':'');d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),err?6000:3500)};
-const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
+// Every message belongs to the project being viewed, except hub_* messages (add/remove project).
+const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(String(o.type).startsWith('hub_')?o:{...o,project:CUR}));
 const X=l=>36+l*34, ROW=40, TOP=24;
 
 function connect(){
@@ -218,20 +269,71 @@ function connect(){
   ws.onopen=()=>{$('#conn').textContent='● live';$('#conn').className='conn on'};
   ws.onclose=()=>{$('#conn').textContent='● disconnected';$('#conn').className='conn off';setTimeout(connect,1500)};
   ws.onmessage=e=>{const m=JSON.parse(e.data);
-    if(m.type==='state'){S=m.state;
-      if(!OPENED_PM){OPENED_PM=true;if(!PANEL){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
+    if(m.type==='projects'){applyProjects(m.list);return}
+    if(m.type==='hub_added'){closeProjDlg();selectProject(m.id);return}
+    if(m.type==='hub_error'){const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
+    const mine=!m.project||m.project===CUR;
+    if(m.type==='state'){const p=PROJ[m.project];if(p)p.state=m.state;
+      if(!mine){renderTop();if(VIEW==='overview')render();return}
+      S=m.state;
+      if(!OPENED[CUR]&&VIEW!=='overview'){OPENED[CUR]=true;if(!PANEL){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
       render();if(PANEL&&TAB==='changes')askChangesSoon()}
-    else if(m.type==='menu'){if(m.rid===MENU_RID)showBranchMenu(m.data)}
-    else if(m.type==='changes'){CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
-    else if(m.type==='toast')toast(m.msg,m.error)};
+    else if(m.type==='menu'){if(mine&&m.rid===MENU_RID)showBranchMenu(m.data)}
+    else if(m.type==='changes'){if(!mine)return;CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
+    else if(m.type==='toast')toast((!mine&&PROJ[m.project]?`[${PROJ[m.project].name}] `:'')+m.msg,m.error)};
 }
+
+// ---------- projects: list, switcher, overview ----------
+function applyProjects(list){
+  const next={};list.forEach(p=>{next[p.id]={...p,state:PROJ[p.id]?.state||null}});PROJ=next;
+  if(!CUR||!PROJ[CUR]){let saved=null;try{saved=localStorage.getItem('ag-proj')}catch{}
+    const pick=PROJ[saved]?saved:Object.keys(PROJ)[0];CUR=null;S=null;
+    if(pick){selectProject(pick);return}}
+  render()}
+function selectProject(id){if(!PROJ[id])return;
+  CUR=id;try{localStorage.setItem('ag-proj',id)}catch{}
+  S=PROJ[id].state||null;PANEL=null;TAB='chat';Object.keys(CH).forEach(k=>delete CH[k]);EXP.clear();
+  if(VIEW==='overview')VIEW='command';
+  if(S){OPENED[id]=true;PANEL=PM;FORCE_BOTTOM=true} // switching to a project always brings up its PM chat
+  render()}
+function renderTop(){
+  const ids=Object.keys(PROJ);
+  $('#projbar').innerHTML=ids.map(id=>{const p=PROJ[id],n=p.state?needCount(p.state):0;
+    return `<button class="pj ${id===CUR&&VIEW!=='overview'?'on':''} ${p.status!=='online'?'off':''}" data-pj="${id}" title="${esc(p.path)}">${esc(p.name)}${n?`<i class="pn">${n}</i>`:p.status==='starting'?'<i class="pz">starting…</i>':p.status!=='online'?'<i class="pz">offline</i>':''}</button>`}).join('')+
+    `<button class="pj add" id="pjAdd" title="Add a project">+ Project</button>`;
+  $('#projbar').querySelectorAll('[data-pj]').forEach(b=>b.onclick=()=>{if(b.dataset.pj===CUR&&VIEW!=='overview')return;if(VIEW==='overview')VIEW='command';selectProject(b.dataset.pj)});
+  $('#pjAdd').onclick=openProjDlg;
+  const ac=$('#agentsChip'),nc=$('#needChip');
+  if(S){const ags=S.worktrees.filter(w=>w.agent),need=needCount();
+    ac.hidden=false;ac.textContent=`${ags.length} agent${ags.length===1?'':'s'}`;nc.hidden=!need;nc.textContent=`${need} need${need===1?'s':''} you`}
+  else{ac.hidden=true;nc.hidden=true}}
+function renderOverview(){
+  const v=$('#vOverview'),ids=Object.keys(PROJ);
+  const card=p=>{const st=p.state;let body;
+    if(p.status!=='online'||!st)body=`<div class="cs" style="${p.status==='offline'?'color:var(--danger)':''}">${p.status==='starting'?'Starting…':esc(p.error||'Not running')}</div>`;
+    else{const ags=st.worktrees.filter(w=>w.agent),cnt=s=>ags.filter(w=>w.agent.status===s).length,need=needCount(st);
+      body=`<div class="pstats"><span><i class="badge s-running"></i>${cnt('running')} working</span><span><i class="badge s-waiting"></i>${cnt('waiting')} waiting</span><span><i class="badge s-done"></i>${cnt('done')} done</span></div>
+        ${need?`<div class="pneed">${need} thing${need>1?'s':''} need${need>1?'':'s'} your approval</div>`:''}
+        <div class="cs">Latest: ${esc((st.commits[0]?.msg||'no commits').slice(0,64))}</div>`}
+    return `<div class="pcard ${p.id===CUR?'cur':''}" data-go="${p.id}"><div class="ct"><b>${esc(p.name)}</b><span class="sp"></span><button data-rm="${p.id}" title="Remove from Agent Graph (your files stay untouched)">×</button></div><div class="cs path">${esc(p.path)}</div>${body}</div>`};
+  v.innerHTML=`<div class="bhead"><h3>Your projects</h3><p>${ids.length?'Each project has its own PM and its own team of agents. Pick one to work in it.':'Add your first project to get started.'}</p></div>
+    <div class="pgrid">${ids.map(id=>card(PROJ[id])).join('')}<div class="pcard addcard" id="ovAdd"><b>+ Add a project</b><div class="cs">A folder that is a Git project with at least one commit.</div></div></div>`;
+  v.querySelectorAll('[data-go]').forEach(c=>c.onclick=e=>{if(e.target.closest('[data-rm]'))return;if(VIEW==='overview')VIEW='command';selectProject(c.dataset.go)});
+  v.querySelectorAll('[data-rm]').forEach(b=>b.onclick=e=>{e.stopPropagation();const p=PROJ[b.dataset.rm];
+    if(confirm(`Remove “${p.name}” from Agent Graph?\n\nYour files and Git history are not touched. Any agents running in it will be stopped.`))send({type:'hub_remove',id:p.id})});
+  $('#ovAdd').onclick=openProjDlg}
+// Add-project dialog
+function openProjDlg(){$('#pErr').hidden=true;$('#pGo').disabled=false;$('#projDlg').showModal();setTimeout(()=>$('#pPath').focus(),0)}
+function closeProjDlg(){const d=$('#projDlg');if(d.open)d.close();$('#pPath').value='';$('#pName').value=''}
+$('#projForm').onsubmit=e=>{e.preventDefault();$('#pErr').hidden=true;$('#pGo').disabled=true;send({type:'hub_add',path:$('#pPath').value,name:$('#pName').value})};
+$('#pCancel').onclick=closeProjDlg;
 
 // ---------- shared helpers ----------
 const laneOf=b=>Math.max(0,S.lanes.indexOf(b));
 const colOf=b=>LANE_COLOR[laneOf(b)%LANE_COLOR.length];
-function needCount(){const p=S.pm;
+function needCount(st=S){const p=st.pm;
   const pend=p?p.log.reduce((n,e)=>n+(e.blocks||[]).reduce((m,b)=>m+(b.type==='plan'&&!b.dismissed?b.tasks.filter(t=>t.state==='todo'&&!t.approved).length:b.type==='actions'?b.items.filter(i=>i.status==='proposed').length:0),0),0):0;
-  return pend+S.worktrees.filter(w=>w.agent?.req).length}
+  return pend+st.worktrees.filter(w=>w.agent?.req).length}
 function setView(v){VIEW=v;try{localStorage.setItem('ag-view',v)}catch{}render()}
 document.querySelectorAll('#rail .nav').forEach(b=>b.onclick=()=>setView(b.dataset.view));
 $('#needChip').onclick=()=>{if(PANEL!==PM)openPanel(PM)};
@@ -239,12 +341,11 @@ function gotoCommit(id){setView('history');setTimeout(()=>{const r=document.quer
 
 // ---------- render ----------
 function render(){
-  if(!S)return;
-  const ags=S.worktrees.filter(w=>w.agent),need=needCount();
-  $('#repoChip').textContent=S.repo;
-  $('#agentsChip').textContent=`${ags.length} agent${ags.length===1?'':'s'}`;
-  const nc=$('#needChip');nc.hidden=!need;nc.textContent=`${need} need${need===1?'s':''} you`;
-  document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===VIEW));
+  renderTop();
+  const showOv=VIEW==='overview'||!S; // no project open yet (or still starting) shows the project list
+  document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===(showOv?'overview':VIEW)));
+  $('#vOverview').hidden=!showOv;
+  if(showOv){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;renderOverview();return}
   $('#vCommand').hidden=VIEW!=='command';$('#vBoard').hidden=VIEW!=='board';$('#vHistory').hidden=VIEW!=='history';
   if(VIEW==='command'){renderOrbit();renderStrip()}
   else if(VIEW==='board')renderBoard();
@@ -553,7 +654,44 @@ $('#chatIn').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.
 $('#chatIn').addEventListener('input',e=>{const t=e.target;t.style.height='44px';t.style.height=Math.min(140,t.scrollHeight)+'px'});
 addEventListener('keydown',e=>{if(e.key!=='Escape')return;
   if(document.querySelector('.menu')){document.querySelectorAll('.menu').forEach(m=>m.remove());return}
-  if($('#dlg').open)return;if(PANEL)closePanel()});
+  if(!$('#legend').hidden){showLegend(false);return}
+  if($('#dlg').open||$('#projDlg').open)return;if(PANEL)closePanel()});
+
+// ---------- legend: what every symbol means ----------
+function agentIcon(st,letter,color){
+  const c=STAT_COL[st],dash=st==='running'||st==='idle'?' stroke-dasharray="6 5"':'';
+  const spin=st==='running'?'<animateTransform attributeName="transform" type="rotate" from="0 22 22" to="360 22 22" dur="7s" repeatCount="indefinite"/>':'';
+  const badge=st==='waiting'?`<circle cx="36" cy="8" r="7" fill="#d97706" stroke="${PAPER}" stroke-width="2"/><text x="36" y="12" text-anchor="middle" font-size="11" font-weight="700" fill="#451a03">!</text>`
+    :st==='done'?`<circle cx="36" cy="8" r="7" fill="#15803d" stroke="${PAPER}" stroke-width="2"/><polyline points="32.5,8 35,10.5 39.5,5.5" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`:'';
+  return `<svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19" fill="none" stroke="${c}" stroke-width="2.2"${dash}>${spin}</circle><circle cx="22" cy="22" r="14" fill="${color}"/><text x="22" y="27" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">${letter}</text>${badge}</svg>`}
+const PM_ICON=`<svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20" fill="#a21caf" fill-opacity=".12"/><circle cx="22" cy="22" r="14" fill="#a21caf"/><text x="22" y="27" text-anchor="middle" font-size="13" font-weight="700" fill="#fff" font-family="Georgia,serif">PM</text><circle cx="35" cy="9" r="7" fill="#d97706" stroke="${PAPER}" stroke-width="2"/><text x="35" y="12.5" text-anchor="middle" font-size="10" font-weight="700" fill="#451a03">2</text></svg>`;
+const dotIcon=merge=>`<svg width="44" height="24" viewBox="0 0 44 24" aria-hidden="true"><line x1="2" y1="12" x2="42" y2="12" stroke="${LANE_COLOR[0]}" stroke-width="4" stroke-linecap="round"/>${merge?`<circle cx="22" cy="12" r="8" fill="${CARD}" stroke="${INK}" stroke-width="3"/>`:`<circle cx="22" cy="12" r="6" fill="${LANE_COLOR[0]}"/>`}</svg>`;
+const BRANCH_ICON=`<svg width="44" height="24" viewBox="0 0 44 24" aria-hidden="true"><path d="M2 18H10C16 18 14 6 20 6H42" fill="none" stroke="${LANE_COLOR[1]}" stroke-width="4" stroke-linecap="round"/><circle cx="30" cy="6" r="5" fill="${LANE_COLOR[1]}"/></svg>`;
+function legendHtml(){
+  const row=(icon,title,sub)=>`<div class="lrow">${icon}<span>${title}${sub?`<small>${sub}</small>`:''}</span></div>`,H=HARNESS;
+  return `<div class="lh"><b>Legend</b><button id="lclose" title="Close (Esc)">×</button></div>
+    <div class="lsec">Agents — the circles</div>
+    ${row(agentIcon('running','C',H.claude.c),'Working','A spinning dashed ring. It is busy and needs nothing from you.')}
+    ${row(agentIcon('waiting','G',H.gemini.c),'Needs you','Amber ring with “!”. It wants permission to do something. Answer in the PM chat.')}
+    ${row(agentIcon('done','D',H.deepseek.c),'Finished','Green ring with a check. Review its changes, then merge.')}
+    ${row(agentIcon('idle','C',H.claude.c),'Stopped','Grey dashed ring. It was stopped or ran into an error.')}
+    <div class="lrow"><span><b style="color:${H.claude.c}">C</b> Claude · <b style="color:${H.gemini.c}">G</b> Gemini · <b style="color:${H.deepseek.c}">D</b> DeepSeek · <b style="color:${H.pm.c}">PM</b> project manager</span></div>
+    <div class="lsec">Command screen</div>
+    ${row(PM_ICON,'The PM, in the middle','The orange number is how many things wait for your approval. Click it to talk to the PM.')}
+    <div class="lrow"><span>Click an agent to open its chat and changes. Right-click it for git actions.</span></div>
+    <div class="lsec">Project history</div>
+    ${row(dotIcon(false),'A change','One saved change (a commit). Hover to read it, click to open it.')}
+    ${row(dotIcon(true),'A merge','A big ring: an agent’s work was merged into the main project.')}
+    ${row(BRANCH_ICON,'A branch','A line that splits off the main one. Each agent works on its own branch.')}
+    ${S?`<div class="lrow"><span>${S.lanes.slice(0,6).map(b=>`<span class="sw" style="background:${colOf(b)}"></span>${esc(b)}&nbsp;&nbsp;`).join('')}</span></div>`:''}
+    <div class="lsec">Projects</div>
+    <div class="lrow"><span>The buttons at the top are your projects. An orange number on one means something in <i>that</i> project needs your approval. Each project has its own PM and its own team.</span></div>
+    <div class="lsec">Board columns</div>
+    <div class="lrow"><span><b>Planned</b> waiting to start · <b>Working</b> in progress · <b>Needs you</b> an approval or a review · <b>Merged</b> done and in main</span></div>
+    <div class="lfoot">Tip: right-click an agent or a change for more actions. Every action shows the git command it will run.</div>`}
+function showLegend(on){const L=$('#legend');L.hidden=!on;if(on){L.innerHTML=legendHtml();$('#lclose').onclick=()=>showLegend(false)}}
+$('#legendBtn').onclick=e=>{e.stopPropagation();showLegend($('#legend').hidden)};
+addEventListener('click',e=>{if(!$('#legend').hidden&&!e.target.closest('#legend'))showLegend(false)});
 
 $('#newBtn').onclick=()=>openNewAgent(null);
 $('#cancel').onclick=()=>$('#dlg').close();

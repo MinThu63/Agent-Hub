@@ -81,7 +81,7 @@ async function finishTurn(a) {
   try { // commit leftover work so it shows on the graph
     if ((await git(['status', '--porcelain'], a.dir)).length) {
       await git(['add', '-A'], a.dir);
-      const who = a.h === 'gemini' ? 'Gemini' : 'Claude';
+      const who = { gemini: 'Gemini', deepseek: 'DeepSeek' }[a.h] || 'Claude';
       await git(['-c', `user.name=${who} Agent`, '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`], a.dir);
     }
   } catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); }
@@ -196,6 +196,28 @@ const askUser = (a, tool, text) => new Promise(resolve => {
   broadcast();
 });
 
+// DeepSeek runs through the Claude Code engine, pointed at DeepSeek's Anthropic-compatible API
+// (https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code). Key comes from DEEPSEEK_API_KEY.
+const DEEPSEEK_MODEL = /^[\w.\-\[\]]+$/.test(process.env.DEEPSEEK_MODEL || '') ? process.env.DEEPSEEK_MODEL : 'deepseek-flash[1m]';
+function deepseekEnv() {
+  const env = { ...process.env };
+  delete env.ANTHROPIC_API_KEY; delete env.CLAUDE_CODE_OAUTH_TOKEN; // nothing else may win over the DeepSeek token
+  // SECURITY: use an isolated, empty Claude config folder. Otherwise Claude Code sends the user's own
+  // Claude sign-in token to DeepSeek instead of the DeepSeek key (verified against a local fake server).
+  const cfg = path.join(HERE, '.agent-graph', 'deepseek-config'); fs.mkdirSync(cfg, { recursive: true });
+  return Object.assign(env, {
+    CLAUDE_CONFIG_DIR: cfg,
+    ANTHROPIC_BASE_URL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/anthropic', // override only for local testing
+    ANTHROPIC_AUTH_TOKEN: process.env.DEEPSEEK_API_KEY,
+    ANTHROPIC_MODEL: DEEPSEEK_MODEL,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: DEEPSEEK_MODEL,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: DEEPSEEK_MODEL,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-flash',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'deepseek-flash',
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '786432',
+  });
+}
+
 async function runClaude(a) {
   async function* inputs() {
     for (;;) { const t = await a.next(); if (t === null) return;
@@ -206,6 +228,7 @@ async function runClaude(a) {
     options: {
       cwd: a.dir, permissionMode: 'acceptEdits', abortController: a.ctl,
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
+      ...(a.h === 'deepseek' ? { env: deepseekEnv() } : {}),
       canUseTool: async (tool, input) => (await askUser(a, tool, toolLabel(tool, input)))
         ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' },
     },
@@ -281,7 +304,8 @@ async function runGemini(a) {
 async function startAgent(branch, prompt, harness = 'claude', from) {
   if (agents.has(branch)) throw new Error(`Agent already exists on ${branch}`);
   if (from && !/^[0-9a-f]{7,40}$/i.test(from)) throw new Error('Invalid starting commit');
-  if (!['claude', 'gemini'].includes(harness)) throw new Error('Unknown agent type');
+  if (!['claude', 'gemini', 'deepseek'].includes(harness)) throw new Error('Unknown agent type');
+  if (harness === 'deepseek' && !process.env.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is not set for the server');
   if (harness === 'gemini' && !process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set for the server');
   const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
   fs.mkdirSync(WT_ROOT, { recursive: true });
@@ -292,7 +316,7 @@ async function startAgent(branch, prompt, harness = 'claude', from) {
   agents.set(branch, a); broadcast();
 
   (async () => {
-    try { await (harness === 'gemini' ? runGemini(a) : runClaude(a)); }
+    try { await (harness === 'gemini' ? runGemini(a) : runClaude(a)); } // claude + deepseek share the Claude engine
     catch (e) { a.status = 'idle'; a.error = a.ctl.signal.aborted ? 'Stopped' : e.message; a.task = a.error; a.req = null; addLog(a, a.error, 'note'); }
     broadcast();
   })();

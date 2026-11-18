@@ -121,7 +121,7 @@
     <div class="hint" id="fFrom" hidden></div>
     <label>Agent</label>
     <select id="fHarness" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit">
-      <option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option></select>
+      <option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option><option value="deepseek">DeepSeek (via Claude Code engine)</option></select>
     <label>Branch name (its own worktree)</label>
     <input id="fBranch" placeholder="feat/login" required pattern="[A-Za-z0-9._/-]+">
     <label>Task</label>
@@ -134,7 +134,7 @@
 
 <script>
 const LANE_COLOR=['#8a91a0','#4da3ff','#f472b6','#34d399','#fbbf24','#a78bfa','#fb923c'];
-const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'}};
+const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c:'#14b8a6',l:'D'}};
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
 let S=null, ws;
 let PANEL=null, TAB='chat', FORCE_BOTTOM=false;

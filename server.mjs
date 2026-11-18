@@ -60,15 +60,16 @@ async function readState() {
     if (wt) dirty = (await git(['status', '--porcelain'], wt.path).catch(() => '')).split('\n').filter(Boolean).length;
     worktrees.push({ br: b, path: wt?.path, dirty, agent: a ? publicAgent(a) : null });
   }
-  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees };
+  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS() };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
   prompt: a.prompt, log: a.log.slice(-300) });
 // kinds: user | text | tool | ask | note
+let LOGSEQ = 0;
 const addLog = (a, text, kind = 'note') => {
   const last = a.log[a.log.length - 1];
   if (kind !== 'user' && kind !== 'ask' && last?.text === text && last.kind === kind) return last;
-  const e = { t: Date.now(), kind, text: String(text).slice(0, 4000) }; a.log.push(e); return e;
+  const e = { id: ++LOGSEQ, t: Date.now(), kind, text: String(text).slice(0, 4000) }; a.log.push(e); return e;
 };
 // Inbox lets a running agent receive follow-up messages from the user.
 const mkInbox = a => {
@@ -78,6 +79,8 @@ const mkInbox = a => {
   a.close = () => { a.closed = true; if (a.wake) { const w = a.wake; a.wake = null; w(null); } };
 };
 async function finishTurn(a) {
+  // SAFETY: the PM works in the main folder and is read-only — it must never auto-commit anything.
+  if (a.pm) { a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Ready'; broadcast(); return; }
   try { // commit leftover work so it shows on the graph
     if ((await git(['status', '--porcelain'], a.dir)).length) {
       await git(['add', '-A'], a.dir);
@@ -86,6 +89,8 @@ async function finishTurn(a) {
     }
   } catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); }
   a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; broadcast();
+  const lastText = [...a.log].reverse().find(l => l.kind === 'text')?.text || '';
+  pmEvent(a, 'finished its work', lastText.replace(/\s+/g, ' ').slice(0, 220));
 }
 
 const lines = s => s.split('\n').filter(Boolean);
@@ -169,7 +174,8 @@ async function changesFor(branch) {
 const wss = new WebSocketServer({ noServer: true });
 let timer;
 const broadcast = () => { clearTimeout(timer); timer = setTimeout(async () => {
-  try { const s = JSON.stringify({ type: 'state', state: await readState() });
+  try { await tickPlans().catch(e => console.error('plans', e.message));
+    const s = JSON.stringify({ type: 'state', state: await readState() });
     for (const c of wss.clients) if (c.readyState === 1) c.send(s); } catch (e) { console.error('state', e.message); }
 }, 60); };
 const notify = (msg, error = false) => { const s = JSON.stringify({ type: 'toast', msg, error });
@@ -226,18 +232,25 @@ async function runClaude(a) {
   const q = query({
     prompt: inputs(),
     options: {
-      cwd: a.dir, permissionMode: 'acceptEdits', abortController: a.ctl,
+      cwd: a.dir, permissionMode: a.pm ? 'default' : 'acceptEdits', abortController: a.ctl,
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
       ...(a.h === 'deepseek' ? { env: deepseekEnv() } : {}),
-      canUseTool: async (tool, input) => (await askUser(a, tool, toolLabel(tool, input)))
-        ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' },
+      // The PM can only read: only these built-in tools exist for it, and anything else is denied outright.
+      ...(a.pm ? { tools: PM_TOOLS, systemPrompt: pmPrompt() } : {}),
+      canUseTool: a.pm
+        ? async (tool, input) => PM_TOOLS.includes(tool) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The PM is read-only.' }
+        : async (tool, input) => (await askUser(a, tool, toolLabel(tool, input)))
+          ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' },
     },
   });
   for await (const m of q) {
     if (m.type === 'assistant') {
       for (const c of m.message?.content || []) {
         if (c.type === 'tool_use') { a.task = toolLabel(c.name, c.input || {}); addLog(a, a.task, 'tool'); }
-        else if (c.type === 'text' && c.text.trim()) { a.task = c.text.replace(/\s+/g, ' ').trim().slice(0, 60); addLog(a, c.text.trim(), 'text'); }
+        else if (c.type === 'text' && c.text.trim()) {
+          a.task = c.text.replace(/\s+/g, ' ').trim().slice(0, 60);
+          if (a.pm) ingestPmText(a, c.text.trim()); else addLog(a, c.text.trim(), 'text');
+        }
       }
       broadcast();
     } else if (m.type === 'result') {
@@ -317,7 +330,8 @@ async function startAgent(branch, prompt, harness = 'claude', from) {
 
   (async () => {
     try { await (harness === 'gemini' ? runGemini(a) : runClaude(a)); } // claude + deepseek share the Claude engine
-    catch (e) { a.status = 'idle'; a.error = a.ctl.signal.aborted ? 'Stopped' : e.message; a.task = a.error; a.req = null; addLog(a, a.error, 'note'); }
+    catch (e) { a.status = 'idle'; a.error = a.ctl.signal.aborted ? 'Stopped' : e.message; a.task = a.error; a.req = null; addLog(a, a.error, 'note');
+      if (a.error !== 'Stopped') pmEvent(a, 'stopped with an error', a.error.slice(0, 200)); }
     broadcast();
   })();
 }
@@ -333,14 +347,189 @@ function sendToAgent(branch, raw) {
   a.status = 'running'; a.task = 'Thinking…'; a.push(text);
 }
 
+// ---------- PM (project manager) ----------
+// The boss talks only to the PM. The PM is read-only: it plans and *proposes*; nothing it proposes runs
+// until the boss approves it in the UI (plans start worker agents, actions merge/tell/stop).
+const PM_TOOLS = ['Read', 'Glob', 'Grep'];
+const WORKERS = () => ['claude', ...(process.env.GEMINI_API_KEY ? ['gemini'] : []), ...(process.env.DEEPSEEK_API_KEY ? ['deepseek'] : [])];
+const pmPrompt = () => `You are the Project Manager (PM) of the git repository in your current directory. You work for "the boss" (the user), who is not necessarily technical. The boss talks ONLY to you. You cannot edit files or run commands — worker agents (${WORKERS().join(', ')}) do the coding, each in its own git worktree on its own branch. The main branch is "${MAIN}".
+
+How you work:
+1. When the boss gives a goal, look at the repo briefly (Read/Glob/Grep, only what you need). Ask at most one or two short questions only if truly essential; otherwise propose a plan.
+2. A plan has at most 6 small tasks. Tasks must touch DIFFERENT files so parallel workers never conflict. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly and prefer claude for tricky or architectural work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file.
+3. Emit the plan as ONE fenced block with language "plan", preceded by 2-3 plain sentences for the boss:
+\`\`\`plan
+{"summary":"...","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
+\`\`\`
+The boss approves it in the UI. Never say work has started until the status shows it.
+4. Every boss message and system event comes with an auto-generated <status> block listing the worker agents. Use only it for progress; never invent status. Report plainly: who is working, who needs the boss, who finished and which files changed.
+5. To propose actions, emit ONE fenced block with language "actions":
+\`\`\`actions
+{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."}]}
+\`\`\`
+Only propose merging a branch whose status is finished. The boss approves in the UI. Merge dependencies first.
+6. Keep replies short and plain, no jargon. You are the boss's only point of contact: summarise, recommend, and ask for decisions.`;
+
+let pm = null;
+const starting = new Set();
+
+function ensurePm() {
+  if (pm && pm.status !== 'idle') return pm;
+  const old = pm;
+  pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: old?.log || [], ctl: new AbortController() };
+  mkInbox(pm);
+  if (old) addLog(pm, 'PM restarted — it no longer remembers the earlier conversation, but plans above still work.', 'note');
+  const me = pm;
+  (async () => {
+    try { await runClaude(me); }
+    catch (e) { me.status = 'idle'; me.error = me.ctl.signal.aborted ? 'Stopped' : e.message; me.task = me.error; addLog(me, me.error, 'note'); }
+    broadcast();
+  })();
+  return pm;
+}
+
+async function statusText() {
+  const out = [];
+  for (const [b, a] of agents) {
+    let ahead = 0, files = [];
+    try {
+      ahead = (await branchInfo(b)).ahead;
+      files = lines(await git(['diff', '--name-only', await git(['merge-base', MAIN, b]), b])).slice(0, 8);
+    } catch {}
+    const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''}` }[a.status];
+    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; doing: ${(a.task || '').slice(0, 100)}`);
+  }
+  return out.length ? out.join('\n') : '(no worker agents yet)';
+}
+
+async function sendToPm(raw) {
+  const text = (raw || '').trim(); if (!text) return;
+  const p = ensurePm();
+  addLog(p, text, 'user'); p.status = 'running'; p.task = 'Thinking…';
+  p.push(`${text}\n\n<status>\n${await statusText()}\n</status>`); broadcast();
+}
+
+// Worker events are batched and handed to the PM so it can brief the boss.
+let evBuf = [], evTimer = null;
+function pmEvent(a, what, extra = '') {
+  if (!pm || pm.status === 'idle' || a.pm) return;
+  evBuf.push(`- ${a.branch} [${a.h}] ${what}${extra ? ': ' + extra : ''}`);
+  clearTimeout(evTimer); evTimer = setTimeout(flushEvents, 3000);
+}
+async function flushEvents() {
+  const evs = evBuf.splice(0); if (!evs.length || !pm || pm.status === 'idle') return;
+  addLog(pm, evs.map(e => e.slice(2)).join('\n'), 'note');
+  pm.status = 'running'; pm.task = 'Thinking…';
+  pm.push(`[system events — not from the boss]\n${evs.join('\n')}\n\nBriefly tell the boss what happened and what you recommend next.\n\n<status>\n${await statusText()}\n</status>`);
+  broadcast();
+}
+
+const BRANCH_RE = /^[A-Za-z0-9._/-]{1,60}$/;
+function normalizePlan(d) {
+  if (!d || !Array.isArray(d.tasks)) return null;
+  const tasks = [], seen = new Set(), ids = new Set();
+  for (const t of d.tasks.slice(0, 8)) {
+    const id = String(t.id || `t${tasks.length + 1}`).slice(0, 20), branch = String(t.branch || '').trim();
+    const prompt = String(t.prompt || '').trim().slice(0, 6000);
+    if (!BRANCH_RE.test(branch) || branch === MAIN || branch.startsWith('-') || branch.includes('..') || !prompt || seen.has(branch) || ids.has(id)) continue;
+    seen.add(branch); ids.add(id);
+    tasks.push({ id, branch, agent: WORKERS().includes(t.agent) ? t.agent : 'claude', title: String(t.title || branch).slice(0, 100), prompt,
+      files: (Array.isArray(t.files) ? t.files : []).map(String).slice(0, 12), after: (Array.isArray(t.after) ? t.after : []).map(String).slice(0, 6), approved: false, error: '' });
+  }
+  for (const t of tasks) t.after = t.after.filter(x => ids.has(x) && x !== t.id);
+  return tasks.length ? { type: 'plan', summary: String(d.summary || '').slice(0, 300), tasks, dismissed: false } : null;
+}
+function normalizeActions(d) {
+  const items = [];
+  for (const x of (Array.isArray(d?.actions) ? d.actions : []).slice(0, 10)) {
+    const act = ['merge', 'tell', 'stop'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
+    if (!act || !BRANCH_RE.test(branch) || (act === 'tell' && !String(x.text || '').trim())) continue;
+    items.push({ do: act, branch, text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' });
+  }
+  return items.length ? { type: 'actions', items } : null;
+}
+function ingestPmText(a, text) {
+  const blocks = [];
+  const clean = text.replace(/```(plan|actions)[ \t]*\r?\n([\s\S]*?)```/g, (m, kind, body) => {
+    try { const b = (kind === 'plan' ? normalizePlan : normalizeActions)(JSON.parse(body)); if (b) { blocks.push(b); return ''; } } catch {}
+    return `(the PM sent a malformed ${kind} — ask it to resend)`;
+  }).trim();
+  a.log.push({ id: ++LOGSEQ, t: Date.now(), kind: 'text', text: clean, ...(blocks.length ? { blocks } : {}) });
+}
+
+// Where is each planned task right now?
+async function planTaskState(t, branches) {
+  const a = agents.get(t.branch);
+  if (a) return { done: 'done', idle: 'stopped', waiting: 'waiting', running: 'running' }[a.status];
+  if (branches.has(t.branch)) { try { await git(['merge-base', '--is-ancestor', t.branch, MAIN]); return 'merged'; } catch { return 'stopped'; } }
+  return t.started ? 'removed' : 'todo'; // a task that already ran and was deleted must never be restarted automatically
+}
+const planBlocks = () => (pm?.log || []).flatMap(e => (e.blocks || []).filter(b => b.type === 'plan' && !b.dismissed));
+async function branchSet() { return new Set(lines(await git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']))); }
+
+// Start approved tasks whose dependencies are merged. Called on every state refresh.
+async function tickPlans() {
+  const blocks = planBlocks(); if (!blocks.length) return;
+  const branches = await branchSet();
+  for (const b of blocks) {
+    const state = {}; for (const t of b.tasks) state[t.id] = await planTaskState(t, branches);
+    for (const t of b.tasks) {
+      if (!t.approved || t.error || state[t.id] !== 'todo' || starting.has(t.branch)) continue;
+      if (!t.after.every(id => state[id] === 'merged')) continue;
+      starting.add(t.branch); t.started = true;
+      startAgent(t.branch, t.prompt, t.agent).catch(e => { t.error = e.message; t.approved = false; t.started = false; notify(`Couldn't start ${t.branch}: ${e.message}`, true); })
+        .finally(() => { starting.delete(t.branch); broadcast(); });
+    }
+  }
+}
+
+// What the UI shows: the PM's conversation with live task states filled into every plan.
+async function pmView() {
+  if (!pm) return null;
+  const branches = await branchSet(), v = publicAgent(pm);
+  v.log = await Promise.all(v.log.map(async e => {
+    if (!e.blocks) return e;
+    const blocks = await Promise.all(e.blocks.map(async b => {
+      if (b.type !== 'plan') return b;
+      const state = {}; for (const t of b.tasks) state[t.id] = await planTaskState(t, branches);
+      return { ...b, tasks: b.tasks.map(t => ({ ...t, state: state[t.id], blocked: t.after.some(id => state[id] !== 'merged') })) };
+    }));
+    return { ...e, blocks };
+  }));
+  return v;
+}
+
 // ---------- actions ----------
 async function action(msg) {
   const { type, branch } = msg;
   switch (type) {
     case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim(), msg.harness || 'claude', msg.from);
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
-    case 'send': return sendToAgent(branch, msg.text);
-    case 'stop': agents.get(branch)?.ctl.abort(); return;
+    case 'send': return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
+    case 'stop': (branch === '@pm' ? pm : agents.get(branch))?.ctl.abort(); return;
+    // The boss approves what the PM proposed. Nothing the PM writes runs without one of these.
+    case 'pm_plan': {
+      const b = pm?.log.find(e => e.id === msg.entry)?.blocks?.[msg.block];
+      if (!b || b.type !== 'plan') throw new Error('That plan is no longer available');
+      if (msg.dismiss) { b.dismissed = true; return; }
+      for (const t of b.tasks) if (msg.task === 'all' || t.id === msg.task) { t.approved = true; t.error = ''; }
+      return tickPlans();
+    }
+    case 'pm_act': {
+      const b = pm?.log.find(e => e.id === msg.entry)?.blocks?.[msg.block];
+      if (!b || b.type !== 'actions') throw new Error('Those actions are no longer available');
+      const todo = b.items.filter((it, i) => it.status === 'proposed' && (msg.idx === 'all' || msg.idx === i));
+      for (const it of todo) {
+        if (msg.skip) { it.status = 'skipped'; continue; }
+        try {
+          if (it.do === 'merge') await action({ type: 'merge', branch: it.branch });
+          else if (it.do === 'tell') sendToAgent(it.branch, it.text);
+          else if (it.do === 'stop') { if (!agents.has(it.branch)) throw new Error('No agent on that branch'); agents.get(it.branch).ctl.abort(); }
+          it.status = 'done';
+        } catch (e) { it.status = 'error'; it.note = e.message; }
+      }
+      return;
+    }
     // Every git action re-checks its conditions here (the menu may be stale) and reports the command it ran.
     case 'commit': {
       const i = await branchInfo(branch);

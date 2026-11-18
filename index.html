@@ -91,6 +91,16 @@
   .csec{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 6px}
   .cm{display:flex;gap:8px;padding:3px 0;font-size:12px}.cm code{color:var(--dim)}
   button:disabled{opacity:.45;cursor:not-allowed}
+  .pmcard{border-color:#d946ef66;background:#d946ef0d}.pmcard.open{border-color:#d946ef}
+  .av.sm{width:20px;height:20px;font-size:10px}
+  .plan{border:1px solid #d946ef66;border-radius:10px;padding:10px;margin:8px 0;background:#d946ef0a}
+  .pt{border-top:1px solid var(--line);padding:8px 0}.plan>.pth+.pm+.pt,.plan>.pth+.pt{border-top:0}
+  .pth{display:flex;gap:8px;align-items:center}.pth b{flex:1;min-width:0}
+  .pm{color:var(--dim);font-size:12px;margin:3px 0;word-break:break-word}.pm code,.plan code{font:11px monospace}
+  .pill{font-size:11px;border:1px solid var(--line);border-radius:10px;padding:1px 8px;color:var(--dim);white-space:nowrap}
+  .p-running{color:var(--run);border-color:var(--run)}.p-waiting{color:var(--wait);border-color:var(--wait)}
+  .p-done,.p-merged{color:var(--done);border-color:var(--done)}.p-stopped{color:#ff6b6b;border-color:#ff6b6b}
+  .team{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px 10px}.team .chip{cursor:pointer;background:none}.team .chip:hover{border-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -134,7 +144,7 @@
 
 <script>
 const LANE_COLOR=['#8a91a0','#4da3ff','#f472b6','#34d399','#fbbf24','#a78bfa','#fb923c'];
-const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c:'#14b8a6',l:'D'}};
+const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c:'#14b8a6',l:'D'},pm:{c:'#d946ef',l:'PM'}};
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
 let S=null, ws;
 let PANEL=null, TAB='chat', FORCE_BOTTOM=false;
@@ -168,7 +178,7 @@ function render(){
   svg.setAttribute('width',W);svg.setAttribute('height',H);
   $('#repo').textContent=S.repo;
   $('#chips').innerHTML=S.lanes.map(b=>`<span class="chip"><i style="background:${col(b)}"></i>${esc(b)}</span>`).join('');
-  if(!S.worktrees.some(w=>w.agent))el('text',{x:X(S.lanes.length)+10,y:64,fill:'#8a91a0','font-size':12},svg).textContent='No agents running — click “+ New agent” to start one on its own branch.';
+  if(!S.worktrees.some(w=>w.agent))el('text',{x:X(S.lanes.length)+10,y:64,fill:'#8a91a0','font-size':12},svg).textContent='No agents running — click “PM” in the sidebar and tell it what you want built.';
 
   S.lanes.forEach((b,l)=>el('line',{x1:X(l),x2:X(l),y1:NOWH-10,y2:H-20,stroke:'#ffffff0d','stroke-width':2},svg));
   el('text',{x:16,y:22,fill:'#8a91a0','font-size':11,'letter-spacing':'.08em'},svg).textContent='NOW — WORKTREES';
@@ -215,6 +225,7 @@ function render(){
     <div class="m">${esc(a.task)}</div>
     ${a.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}
     ${a.status==='running'||a.status==='waiting'?`<div class="req"><button data-stop="${esc(w.br)}">Stop</button></div>`:''}</div>`}).join(''):'<div style="color:var(--dim)">No agents yet.</div>';
+  $('#sessions').insertAdjacentHTML('afterbegin',pmCard());
   document.querySelectorAll('[data-open]').forEach(c=>c.onclick=e=>{if(e.target.closest('button'))return;openPanel(c.dataset.open)});
   document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'}));
   document.querySelectorAll('[data-stop]').forEach(b=>b.onclick=()=>send({type:'stop',branch:b.dataset.stop}));
@@ -268,7 +279,40 @@ addEventListener('click',()=>document.querySelectorAll('.menu').forEach(m=>m.rem
 addEventListener('resize',render);
 
 // ---------- right panel: conversation + changes ----------
-const agentOf=b=>S?.worktrees.find(w=>w.br===b)?.agent;
+const PM='@pm';
+const PM_STUB={h:'pm',status:'done',task:'Ready',log:[],prompt:'',req:null};
+const agentOf=b=>b===PM?(S?.pm||PM_STUB):S?.worktrees.find(w=>w.br===b)?.agent;
+const PM_INTRO='Your project manager. Tell it what you want built. It plans the work, runs the team, and reports back — you approve each step with a click.';
+const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:'Finished — ready to merge',merged:'Merged',stopped:'Stopped',removed:'Removed'};
+const agentLabel=h=>({claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'}[h]||h);
+function planHtml(e,bi,b){
+  if(b.dismissed)return '<div class="note">Plan dismissed</div>';
+  const anyTodo=b.tasks.some(t=>t.state==='todo'&&!t.approved);
+  return `<div class="plan"><div class="pth"><b>Proposed plan</b></div>${b.summary?`<div class="pm">${esc(b.summary)}</div>`:''}`+
+    b.tasks.map(t=>{const H=HARNESS[t.agent]||{c:'#444',l:'?'};
+      let act='';
+      if(t.error)act=`<div class="warn">${esc(t.error)}</div>`;
+      else if(t.state==='todo'&&!t.approved)act=`<button class="ok" data-plan="task" data-e="${e.id}" data-b="${bi}" data-t="${esc(t.id)}">${t.blocked?'Approve — starts when ready':'Start'}</button>`;
+      else if(t.state==='todo')act=`<span class="pm">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</span>`;
+      return `<div class="pt"><div class="pth"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(t.title)}</b><span class="pill p-${t.state}">${TASK_STATE[t.state]||t.state}</span></div>
+        <div class="pm"><code>${esc(t.branch)}</code> · ${esc(agentLabel(t.agent))}${t.files.length?' · '+t.files.map(esc).join(', '):''}${t.after.length?' · after '+t.after.map(esc).join(', '):''}</div>${act}</div>`}).join('')+
+    `<div class="req">${anyTodo?`<button class="ok" data-plan="all" data-e="${e.id}" data-b="${bi}">Approve &amp; start all</button>`:''}<button data-plan="dismiss" data-e="${e.id}" data-b="${bi}">Dismiss</button></div></div>`}
+function actionsHtml(e,bi,b){
+  const open=b.items.some(i=>i.status==='proposed');
+  return `<div class="plan"><div class="pth"><b>Proposed actions</b></div>`+b.items.map((it,i)=>{
+    const label=it.do==='merge'?`Merge <code>${esc(it.branch)}</code> into ${esc(S.main)}`:it.do==='stop'?`Stop <code>${esc(it.branch)}</code>`:`Tell <code>${esc(it.branch)}</code>: “${esc(it.text)}”`;
+    return `<div class="pt"><div>${label}</div>${it.why?`<div class="pm">${esc(it.why)}</div>`:''}
+      ${it.status==='proposed'?`<div class="req"><button class="ok" data-act="one" data-e="${e.id}" data-b="${bi}" data-i="${i}">Approve</button><button data-act="skip" data-e="${e.id}" data-b="${bi}" data-i="${i}">Skip</button></div>`
+        :`<span class="res ${it.status==='done'?'allowed':it.status==='error'?'denied':''}">${it.status==='done'?'✓ Done':it.status==='skipped'?'Skipped':'✕ '+esc(it.note)}</span>`}</div>`}).join('')+
+    (open?`<div class="req"><button class="ok" data-act="all" data-e="${e.id}" data-b="${bi}">Approve all</button></div>`:'')+`</div>`}
+function pmCard(){const p=S.pm;
+  const pend=p?p.log.reduce((n,e)=>n+(e.blocks||[]).reduce((m,b)=>m+(b.type==='plan'&&!b.dismissed?b.tasks.filter(t=>t.state==='todo'&&!t.approved).length:b.type==='actions'?b.items.filter(i=>i.status==='proposed').length:0),0),0):0;
+  const need=pend+S.worktrees.filter(w=>w.agent?.req).length;
+  return `<div class="sess pmcard ${PANEL===PM?'open':''} ${need?'wait':''}" data-open="${PM}"><div class="t"><span class="badge s-${p?SC[p.status]:'idle'}"></span>PM <span style="color:var(--dim);font-weight:400">— talk to me</span></div><div class="m">${need?`<b>${need} thing${need>1?'s':''} need${need>1?'':'s'} your approval</b>`:p?esc(p.task):'Tell the PM what you want built'}</div></div>`}
+// Permission requests from the workers, shown in the PM chat so the boss only needs this one place.
+function teamAsks(){return S.worktrees.filter(w=>w.agent?.req).map(w=>`<div class="ask"><b>${esc(w.br)} (${esc(agentLabel(w.agent.h))}) wants to:</b><code>${esc(w.agent.req.text)}</code><div class="req"><button class="ok" data-r="${w.agent.req.id}" data-a="1">Allow</button><button class="no" data-r="${w.agent.req.id}" data-a="0">Deny</button></div></div>`).join('')}
+function teamStrip(){const ws=S.worktrees.filter(w=>w.agent);
+  return ws.length?`<div class="team">${ws.map(w=>`<button class="chip" data-goto="${esc(w.br)}"><i class="badge s-${SC[w.agent.status]}" style="margin:0"></i>${esc(w.br)}</button>`).join('')}</div>`:''}
 const STATUS_TXT={running:'Working…',waiting:'Waiting for you',done:'Finished — you can reply or review changes',idle:'Stopped'};
 let chT;const askChangesSoon=()=>{clearTimeout(chT);chT=setTimeout(askChanges,350)};
 const askChanges=()=>{if(PANEL)send({type:'changes',branch:PANEL})};
@@ -280,14 +324,15 @@ function setTab(t){TAB=t;FORCE_BOTTOM=t==='chat';if(t==='changes')askChanges();r
 function chatHtml(a){
   const h=a.log.map(l=>{
     if(l.kind==='user')return `<div class="b user">${esc(l.text)}</div>`;
-    if(l.kind==='text')return `<div class="b ag">${esc(l.text)}</div>`;
+    if(l.kind==='text')return (l.text?`<div class="b ag">${esc(l.text)}</div>`:'')+(l.blocks||[]).map((b,bi)=>b.type==='plan'?planHtml(l,bi,b):actionsHtml(l,bi,b)).join('');
     if(l.kind==='tool')return `<div class="tl">${esc(l.text)}</div>`;
     if(l.kind==='ask'){const live=!l.res&&a.req&&a.req.text===l.text;
       return `<div class="ask"><b>Asked permission</b><code>${esc(l.text)}</code>${live
         ?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div><div class="hint">or type a reply below to tell it what to do instead</div>`
         :`<span class="res ${l.res||''}">${l.res==='allowed'?'✓ Allowed':l.res==='denied'?'✕ Denied':'Not answered'}</span>`}</div>`}
     return `<div class="note">${esc(l.text)}</div>`}).join('');
-  return h+(a.status==='running'?'<div class="think">Working…</div>':'');
+  const empty=PANEL===PM&&!a.log.length?`<div class="note">${PM_INTRO}<br><br>Try: “Add a CHANGELOG and a short Usage section to the README.”</div>`:'';
+  return empty+h+(PANEL===PM?teamAsks():'')+(a.status==='running'?'<div class="think">Working…</div>':'');
 }
 
 function parsePatch(patch){const m={};
@@ -316,14 +361,16 @@ function changesHtml(){
 function renderPanel(){
   const p=$('#panel');
   if(!PANEL||!S){p.hidden=true;return}
-  const a=agentOf(PANEL);
+  const a=agentOf(PANEL),isPm=PANEL===PM;
   if(!a){PANEL=null;p.hidden=true;toast('That agent session has ended');return}
   p.hidden=false;
   const H=HARNESS[a.h]||{c:'#444',l:'?'},d=CH[PANEL];
-  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
-    <div class="ptask">“${esc(a.prompt)}”</div>
-    <div class="tabs"><button class="${TAB==='chat'?'on':''}" data-tab="chat">Conversation</button><button class="${TAB==='changes'?'on':''}" data-tab="changes">Changes${d&&!d.error?' · '+d.files.length:''}</button></div>`;
+  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${isPm?'PM — your project manager':esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${isPm&&a.status==='done'?'Ready':STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${!isPm&&S.pm?'<button id="ptopm">← PM</button>':''}${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
+    ${isPm?`<div class="ptask">${PM_INTRO}</div>${teamStrip()}`:`<div class="ptask">“${esc(a.prompt)}”</div>
+    <div class="tabs"><button class="${TAB==='chat'?'on':''}" data-tab="chat">Conversation</button><button class="${TAB==='changes'?'on':''}" data-tab="changes">Changes${d&&!d.error?' · '+d.files.length:''}</button></div>`}`;
   $('#pclose').onclick=closePanel;
+  const tp=$('#ptopm');if(tp)tp.onclick=()=>{PANEL=null;openPanel(PM)};
+  $('#ph').querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>{PANEL=null;openPanel(b.dataset.goto)});
   const st=$('#pstop');if(st)st.onclick=()=>send({type:'stop',branch:PANEL});
   $('#ph').querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 
@@ -331,6 +378,10 @@ function renderPanel(){
   pb.innerHTML=TAB==='chat'?chatHtml(a):changesHtml();
   pb.scrollTop=(TAB==='chat'&&(near||FORCE_BOTTOM))?pb.scrollHeight:top;FORCE_BOTTOM=false;
   pb.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'}));
+  pb.querySelectorAll('[data-plan]').forEach(b=>b.onclick=()=>{const k=b.dataset.plan,m={type:'pm_plan',entry:+b.dataset.e,block:+b.dataset.b};
+    if(k==='dismiss')m.dismiss=true;else m.task=k==='all'?'all':b.dataset.t;send(m)});
+  pb.querySelectorAll('[data-act]').forEach(b=>{b.onclick=()=>{const k=b.dataset.act;
+    send({type:'pm_act',entry:+b.dataset.e,block:+b.dataset.b,idx:k==='all'?'all':+b.dataset.i,skip:k==='skip'||undefined})}});
   pb.querySelectorAll('[data-f]').forEach(r=>r.onclick=()=>{EXP.has(r.dataset.f)?EXP.delete(r.dataset.f):EXP.add(r.dataset.f);renderPanel()});
 
   // merge gate (Changes tab)
@@ -342,10 +393,10 @@ function renderPanel(){
   }else pf.innerHTML='';
 
   // composer
-  const ci=$('#chatIn'),dead=a.status==='idle';
+  const ci=$('#chatIn'),dead=a.status==='idle'&&!isPm; // a stopped PM simply restarts on the next message
   $('#composer').style.display=TAB==='chat'?'':'none';
   ci.disabled=dead;$('#chatSend').disabled=dead;
-  ci.placeholder=dead?'This agent has stopped':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
+  ci.placeholder=isPm?'Tell the PM what you want built…  (Enter to send)':dead?'This agent has stopped':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
 }
 function sendChat(){const ci=$('#chatIn'),t=ci.value.trim();if(!t||!PANEL)return;
   send({type:'send',branch:PANEL,text:t});ci.value='';ci.style.height='';FORCE_BOTTOM=true}

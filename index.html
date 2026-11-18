@@ -47,6 +47,41 @@
   .log div{padding:3px 0;border-bottom:1px dashed #ffffff10;word-break:break-word;white-space:pre-wrap}
   .reply{margin-top:8px;background:var(--bg);border:1px solid var(--done);border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:200px;overflow:auto}
   .hint{color:var(--dim);font-size:12px;margin-top:6px}
+  #panel{width:440px;flex:none;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;height:100vh}
+  #panel[hidden]{display:none}
+  .phtop{display:flex;gap:10px;align-items:center;padding:12px}
+  .phtop .m{color:var(--dim);font-size:12px}
+  .av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;flex:none}
+  .ptask{padding:0 12px 8px;color:var(--dim);font-size:12px;font-style:italic;max-height:56px;overflow:auto}
+  .tabs{display:flex;border-bottom:1px solid var(--line)}
+  .tabs button{flex:1;border:0;border-radius:0;background:none;padding:8px;border-bottom:2px solid transparent}
+  .tabs button.on{border-bottom-color:var(--accent)}
+  #pb{flex:1;overflow:auto;padding:12px}
+  .b{max-width:92%;padding:8px 10px;border-radius:10px;margin:8px 0;white-space:pre-wrap;word-break:break-word}
+  .b.user{margin-left:auto;background:#3b2f63}.b.ag{background:#232734}
+  .tl{font:11px monospace;color:var(--dim);padding:2px 0 2px 8px;border-left:2px solid var(--line);margin:4px 0;word-break:break-all}
+  .ask{border:1px solid var(--wait);border-radius:8px;padding:8px;margin:8px 0}
+  .ask code{display:block;background:var(--bg);padding:6px;margin:6px 0;border-radius:4px;word-break:break-all;white-space:pre-wrap;font-size:12px}
+  .res.allowed{color:var(--done)}.res.denied{color:#ff6b6b}
+  .note{text-align:center;color:var(--dim);font-size:11px;margin:8px 0}
+  .think{color:var(--dim);font-style:italic;margin:6px 0}
+  #composer{border-top:1px solid var(--line);padding:10px;display:flex;gap:8px;align-items:flex-end}
+  #composer textarea{height:44px;resize:none;max-height:140px}
+  .file{border:1px solid var(--line);border-radius:6px;margin-bottom:6px;overflow:hidden}
+  .fh{display:flex;gap:8px;align-items:center;padding:6px 8px;cursor:pointer}
+  .fh:hover{background:#ffffff0a}
+  .st{width:18px;height:18px;border-radius:4px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#111;flex:none}
+  .st-A{background:var(--done)}.st-M{background:var(--wait)}.st-D{background:#ff6b6b}
+  .fp{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fp i{color:var(--dim);font-style:normal}
+  .pa{color:var(--done)}.pd{color:#ff6b6b}
+  .diff{font:11px/1.5 monospace;background:var(--bg);overflow:auto;max-height:340px;border-top:1px solid var(--line)}
+  .dl{white-space:pre;padding:0 8px}.dl.add{background:#3ecf8e22}.dl.del{background:#ff6b6b22}.dl.hunk{color:var(--accent);background:#a78bfa14}
+  #pf{border-top:1px solid var(--line);padding:10px;display:flex;gap:10px;align-items:center}
+  #pf:empty{display:none}
+  .sum{color:var(--dim);margin-bottom:10px}.warn{color:var(--wait);flex:1}.okc{color:var(--done);flex:1}
+  .csec{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 6px}
+  .cm{display:flex;gap:8px;padding:3px 0;font-size:12px}.cm code{color:var(--dim)}
+  button:disabled{opacity:.45;cursor:not-allowed}
 </style>
 </head>
 <body>
@@ -64,6 +99,12 @@
   <div class="bar"><b id="repo">…</b><span id="sub"></span><span class="chips" id="chips"></span><span class="sp"></span><span class="conn off" id="conn">connecting…</span></div>
   <svg id="g"></svg>
 </main>
+<section id="panel" hidden>
+  <div id="ph"></div>
+  <div id="pb"></div>
+  <div id="pf"></div>
+  <form id="composer"><textarea id="chatIn" rows="1"></textarea><button class="pri" id="chatSend" type="submit">Send</button></form>
+</section>
 
 <dialog id="dlg">
   <form method="dialog" id="form">
@@ -86,7 +127,8 @@ const LANE_COLOR=['#8a91a0','#4da3ff','#f472b6','#34d399','#fbbf24','#a78bfa','#
 const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'}};
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
 let S=null, ws;
-const OPEN=new Set();
+let PANEL=null, TAB='chat', FORCE_BOTTOM=false;
+const CH={}, EXP=new Set();
 
 const $=s=>document.querySelector(s);
 const NS='http://www.w3.org/2000/svg';
@@ -100,7 +142,10 @@ function connect(){
   ws=new WebSocket(`ws://${location.host}`);
   ws.onopen=()=>{$('#conn').textContent='● live';$('#conn').className='conn on'};
   ws.onclose=()=>{$('#conn').textContent='● disconnected';$('#conn').className='conn off';setTimeout(connect,1500)};
-  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='state'){S=m.state;render()}else if(m.type==='toast')toast(m.msg,m.error)};
+  ws.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.type==='state'){S=m.state;render();if(PANEL&&TAB==='changes')askChangesSoon()}
+    else if(m.type==='changes'){CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
+    else if(m.type==='toast')toast(m.msg,m.error)};
 }
 
 function render(){
@@ -128,7 +173,7 @@ function render(){
     el('text',{x,y:94,'text-anchor':'middle',fill:'#e6e8ee','font-size':11},g).textContent=w.br+(w.dirty?` •${w.dirty}`:'');
     if(a)el('text',{x,y:108,'text-anchor':'middle',fill:'#8a91a0','font-size':10},g).textContent=a.task.slice(0,18);
     g.oncontextmenu=e=>{e.preventDefault();menu(e,wtActions(w))};
-    if(a)g.onclick=()=>{OPEN.has(w.br)?OPEN.delete(w.br):OPEN.add(w.br);render();document.querySelector(`[data-card="${CSS.escape(w.br)}"]`)?.scrollIntoView({block:'nearest'})};
+    if(a)g.onclick=e=>{e.stopPropagation();openPanel(w.br)};
     if(a&&a.req){const fo=el('foreignObject',{x:x-55,y:114,width:110,height:30},g);
       fo.innerHTML=`<div xmlns="http://www.w3.org/1999/xhtml" class="req" style="margin:0;justify-content:center"><button class="ok">Allow</button><button class="no">Deny</button></div>`;
       fo.querySelector('.ok').onclick=()=>send({type:'resolve',id:a.req.id,allow:true});
@@ -155,18 +200,16 @@ function render(){
 
   const ags=S.worktrees.filter(w=>w.agent);
   $('#sessions').innerHTML=ags.length?ags.map(w=>{const a=w.agent;
-    const open=OPEN.has(w.br);
-    return `<div class="sess ${a.status==='waiting'?'wait':''} ${open?'open':''}" data-card="${esc(w.br)}" data-toggle="${esc(w.br)}"><div class="t"><span class="badge s-${SC[a.status]}"></span>${esc(w.br)} <span style="float:right;color:var(--dim)">${open?'▾':'▸'}</span></div>
+    return `<div class="sess ${a.status==='waiting'?'wait':''} ${PANEL===w.br?'open':''}" data-open="${esc(w.br)}"><div class="t"><span class="badge s-${SC[a.status]}"></span>${HARNESS[a.h]?.l||'?'} ${esc(w.br)}</div>
     <div class="m">${esc(a.task)}</div>
-    ${open?`<div class="detail" data-nt="1"><div class="p">“${esc(a.prompt)}”</div><div class="log">${a.log.map(l=>`<div>${esc(l.text)}</div>`).join('')||'<div style="color:var(--dim)">No activity yet</div>'}</div>${a.reply&&!a.log.some(l=>l.text.includes(a.reply.slice(0,80)))?`<div class="reply">${esc(a.reply)}</div>`:''}</div>`:''}
     ${a.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}
     ${a.status==='running'||a.status==='waiting'?`<div class="req"><button data-stop="${esc(w.br)}">Stop</button></div>`:''}</div>`}).join(''):'<div style="color:var(--dim)">No agents yet.</div>';
-  document.querySelectorAll('[data-toggle]').forEach(c=>c.onclick=e=>{if(e.target.closest('button,[data-nt]'))return;const b=c.dataset.toggle;OPEN.has(b)?OPEN.delete(b):OPEN.add(b);render()});
-  document.querySelectorAll('.log').forEach(l=>l.scrollTop=l.scrollHeight);
+  document.querySelectorAll('[data-open]').forEach(c=>c.onclick=e=>{if(e.target.closest('button'))return;openPanel(c.dataset.open)});
   document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'}));
   document.querySelectorAll('[data-stop]').forEach(b=>b.onclick=()=>send({type:'stop',branch:b.dataset.stop}));
   const n=ags.filter(w=>w.agent.status==='waiting').length;
   $('#sub').textContent=`${ags.length} agents · ${n} waiting for you`;
+  renderPanel();
 }
 
 function wtActions(w){const a=[{l:'Commit all changes',f:()=>send({type:'commit',branch:w.br,message:prompt('Commit message','manual commit')||'manual commit'})},
@@ -181,6 +224,95 @@ function menu(e,items){document.querySelectorAll('.menu').forEach(m=>m.remove())
   document.body.appendChild(m)}
 addEventListener('click',()=>document.querySelectorAll('.menu').forEach(m=>m.remove()));
 addEventListener('resize',render);
+
+// ---------- right panel: conversation + changes ----------
+const agentOf=b=>S?.worktrees.find(w=>w.br===b)?.agent;
+const STATUS_TXT={running:'Working…',waiting:'Waiting for you',done:'Finished — you can reply or review changes',idle:'Stopped'};
+let chT;const askChangesSoon=()=>{clearTimeout(chT);chT=setTimeout(askChanges,350)};
+const askChanges=()=>{if(PANEL)send({type:'changes',branch:PANEL})};
+function openPanel(b){if(PANEL===b){closePanel();return}
+  PANEL=b;TAB='chat';FORCE_BOTTOM=true;$('#chatIn').value='';render();setTimeout(()=>$('#chatIn').focus(),0)}
+function closePanel(){PANEL=null;$('#panel').hidden=true;render()}
+function setTab(t){TAB=t;FORCE_BOTTOM=t==='chat';if(t==='changes')askChanges();renderPanel()}
+
+function chatHtml(a){
+  const h=a.log.map(l=>{
+    if(l.kind==='user')return `<div class="b user">${esc(l.text)}</div>`;
+    if(l.kind==='text')return `<div class="b ag">${esc(l.text)}</div>`;
+    if(l.kind==='tool')return `<div class="tl">${esc(l.text)}</div>`;
+    if(l.kind==='ask'){const live=!l.res&&a.req&&a.req.text===l.text;
+      return `<div class="ask"><b>Asked permission</b><code>${esc(l.text)}</code>${live
+        ?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div><div class="hint">or type a reply below to tell it what to do instead</div>`
+        :`<span class="res ${l.res||''}">${l.res==='allowed'?'✓ Allowed':l.res==='denied'?'✕ Denied':'Not answered'}</span>`}</div>`}
+    return `<div class="note">${esc(l.text)}</div>`}).join('');
+  return h+(a.status==='running'?'<div class="think">Working…</div>':'');
+}
+
+function parsePatch(patch){const m={};
+  (patch||'').split(/^diff --git /m).slice(1).forEach(sec=>{const nm=sec.match(/^a\/.* b\/(.+)\n/);if(nm)m[nm[1]]=sec});return m}
+function diffHtml(sec){if(!sec)return '<div class="note">No diff available</div>';
+  const out=[];let started=false;
+  for(const ln of sec.split('\n')){
+    if(ln.startsWith('@@')){started=true;out.push(`<div class="dl hunk">${esc(ln)}</div>`);continue}
+    if(!started||ln.startsWith('\\'))continue;
+    const c=ln[0]==='+'?'add':ln[0]==='-'?'del':'';out.push(`<div class="dl ${c}">${esc(ln)||' '}</div>`)}
+  return `<div class="diff">${out.join('')||'<div class="note">Binary or empty change</div>'}</div>`}
+
+function changesHtml(){
+  const d=CH[PANEL];if(!d)return '<div class="note">Loading changes…</div>';
+  if(d.error)return `<div class="note">${esc(d.error)}</div>`;
+  const add=d.files.reduce((s,f)=>s+f.add,0),del=d.files.reduce((s,f)=>s+f.del,0),pm=parsePatch(d.patch);
+  let h=`<div class="sum">${d.files.length} file${d.files.length===1?'':'s'} <b class="pa">+${add}</b> <b class="pd">−${del}</b> · ${d.ahead} commit${d.ahead===1?'':'s'} · ${d.behind?`${d.behind} behind ${esc(S.main)}`:`up to date with ${esc(S.main)}`}</div>`;
+  if(d.uncommitted)h+=`<div class="ask" style="border-color:var(--line)">${d.uncommitted} change${d.uncommitted>1?'s':''} not committed yet — they are not in the diff below.</div>`;
+  h+=d.files.length?d.files.map(f=>{const key=PANEL+'|'+f.file,open=EXP.has(key),i=f.file.lastIndexOf('/');
+    return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file]):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
+  if(d.truncated)h+='<div class="note">Diff is large — truncated.</div>';
+  if(d.commits.length)h+=`<div class="csec">Commits</div>`+d.commits.map(c=>`<div class="cm"><code>${esc(c.id)}</code><span style="flex:1">${esc(c.msg)}</span><span style="color:var(--dim)">${esc(c.when)}</span></div>`).join('');
+  return h;
+}
+
+function renderPanel(){
+  const p=$('#panel');
+  if(!PANEL||!S){p.hidden=true;return}
+  const a=agentOf(PANEL);
+  if(!a){PANEL=null;p.hidden=true;toast('That agent session has ended');return}
+  p.hidden=false;
+  const H=HARNESS[a.h]||{c:'#444',l:'?'},d=CH[PANEL];
+  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
+    <div class="ptask">“${esc(a.prompt)}”</div>
+    <div class="tabs"><button class="${TAB==='chat'?'on':''}" data-tab="chat">Conversation</button><button class="${TAB==='changes'?'on':''}" data-tab="changes">Changes${d&&!d.error?' · '+d.files.length:''}</button></div>`;
+  $('#pclose').onclick=closePanel;
+  const st=$('#pstop');if(st)st.onclick=()=>send({type:'stop',branch:PANEL});
+  $('#ph').querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+
+  const pb=$('#pb'),near=pb.scrollHeight-pb.scrollTop-pb.clientHeight<80,top=pb.scrollTop;
+  pb.innerHTML=TAB==='chat'?chatHtml(a):changesHtml();
+  pb.scrollTop=(TAB==='chat'&&(near||FORCE_BOTTOM))?pb.scrollHeight:top;FORCE_BOTTOM=false;
+  pb.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'}));
+  pb.querySelectorAll('[data-f]').forEach(r=>r.onclick=()=>{EXP.has(r.dataset.f)?EXP.delete(r.dataset.f):EXP.add(r.dataset.f);renderPanel()});
+
+  // merge gate (Changes tab)
+  const pf=$('#pf');
+  if(TAB==='changes'&&d&&!d.error){
+    const g=d.gate;
+    pf.innerHTML=`<span class="${g.ok?'okc':'warn'}">${g.ok?'Ready to merge into '+esc(S.main):esc(g.reason)}</span><button class="ok" id="mergeBtn" ${g.ok?'':'disabled'} title="${g.ok?'git merge --no-ff '+esc(PANEL):esc(g.reason)}">Merge into ${esc(S.main)}</button>`;
+    $('#mergeBtn').onclick=()=>send({type:'merge',branch:PANEL});
+  }else pf.innerHTML='';
+
+  // composer
+  const ci=$('#chatIn'),dead=a.status==='idle';
+  $('#composer').style.display=TAB==='chat'?'':'none';
+  ci.disabled=dead;$('#chatSend').disabled=dead;
+  ci.placeholder=dead?'This agent has stopped':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
+}
+function sendChat(){const ci=$('#chatIn'),t=ci.value.trim();if(!t||!PANEL)return;
+  send({type:'send',branch:PANEL,text:t});ci.value='';ci.style.height='';FORCE_BOTTOM=true}
+$('#composer').onsubmit=e=>{e.preventDefault();sendChat()};
+$('#chatIn').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendChat()}});
+$('#chatIn').addEventListener('input',e=>{const t=e.target;t.style.height='44px';t.style.height=Math.min(140,t.scrollHeight)+'px'});
+addEventListener('keydown',e=>{if(e.key!=='Escape')return;
+  if(document.querySelector('.menu')){document.querySelectorAll('.menu').forEach(m=>m.remove());return}
+  if($('#dlg').open)return;if(PANEL)closePanel()});
 
 $('#newBtn').onclick=()=>$('#dlg').showModal();
 $('#cancel').onclick=()=>$('#dlg').close();

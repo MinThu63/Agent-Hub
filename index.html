@@ -33,7 +33,7 @@
   .view{flex:1;min-height:0;display:flex;flex-direction:column}
   .view[hidden]{display:none}
   #orbit{flex:1;min-height:0;width:100%;display:block}
-  #stripwrap{height:118px;flex:none;border-top:1px solid var(--line);background:var(--panel)}
+  #stripwrap{height:210px;flex:none;border-top:1px solid var(--line);background:var(--panel)}
   #strip{width:100%;height:100%;display:block}
   #vHistory{overflow:auto}
   .hbar{padding:12px 16px 4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -300,24 +300,29 @@ function renderOrbit(){
 function renderStrip(){
   const svg=$('#strip'),W=svg.clientWidth||600,H=svg.clientHeight||110;
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML='';
-  el('text',{x:16,y:20,fill:DIM,'font-size':12,'font-weight':600},svg).textContent='Project history';
   const cs=S.commits.slice(0,18).reverse();
-  if(!cs.length){el('text',{x:16,y:60,fill:DIM,'font-size':12},svg).textContent='No commits yet.';return}
+  el('text',{x:20,y:30,fill:INK,'font-size':17,'font-weight':600,'font-family':'Georgia,serif'},svg).textContent='Project history';
+  el('text',{x:182,y:30,fill:DIM,'font-size':12},svg).textContent=cs.length?`latest ${cs.length} changes · hover a dot for details, click to open`:'';
+  if(!cs.length){el('text',{x:20,y:80,fill:DIM,'font-size':13},svg).textContent='No commits yet.';return}
   const idx=new Map(cs.map((c,i)=>[c.id,i]));
   const lanes=[...new Set(cs.map(c=>laneOf(c.br)))].sort((a,b)=>a-b);
-  const gap=Math.min(17,(H-52)/Math.max(1,lanes.length-1)||17);
-  const yOf=l=>H-20-lanes.indexOf(l)*gap;
-  const laneIdxY=y=>(H-20-y)/gap; // higher value = further from main
-  const x0=34,step=Math.min(56,(W-70)/Math.max(1,cs.length-1));
+  const gap=Math.min(28,(H-120)/Math.max(1,lanes.length-1)||28);
+  const yOf=l=>H-56-lanes.indexOf(l)*gap;
+  const laneIdxY=y=>(H-56-y)/gap; // higher value = further from main
+  const x0=44,step=Math.min(78,(W-100)/Math.max(1,cs.length-1));
   const pos=c=>({x:x0+idx.get(c.id)*step,y:yOf(laneOf(c.br))});
   cs.forEach(c=>c.p.forEach(pid=>{if(!idx.has(pid))return;const a=pos(cs[idx.get(pid)]),b=pos(c);
     const k=Math.min(14,step/3);let d;
     if(a.y===b.y)d=`M${a.x} ${a.y}H${b.x}`;
     else if(laneIdxY(b.y)<laneIdxY(a.y)) d=`M${a.x} ${a.y}H${b.x-2*k}C${b.x-k} ${a.y} ${b.x-k} ${b.y} ${b.x} ${b.y}`; // merging back toward main
     else d=`M${a.x} ${a.y}C${a.x+k} ${a.y} ${a.x+k} ${b.y} ${a.x+2*k} ${b.y}H${b.x}`; // branching away
-    el('path',{d,fill:'none',stroke:colOf(c.p.length>1&&c.br===S.main?(cs[idx.get(pid)].br):c.br),'stroke-width':2.5,'stroke-linecap':'round'},svg)}));
-  cs.forEach(c=>{const p=pos(c),merge=c.p.length>1,g=el('g',{style:'cursor:pointer'},svg);
-    el('circle',{cx:p.x,cy:p.y,r:merge?6:4.5,fill:merge?CARD:colOf(c.br),stroke:merge?INK:colOf(c.br),'stroke-width':merge?2.2:1},g);
+    el('path',{d,fill:'none',stroke:colOf(c.p.length>1&&c.br===S.main?(cs[idx.get(pid)].br):c.br),'stroke-width':4,'stroke-linecap':'round'},svg)}));
+  let lastLabelX=-99;
+  cs.forEach((c,i)=>{const p=pos(c),merge=c.p.length>1,newest=i===cs.length-1,g=el('g',{style:'cursor:pointer'},svg);
+    el('circle',{cx:p.x,cy:p.y,r:merge?8:6,fill:merge?CARD:colOf(c.br),stroke:merge?INK:colOf(c.br),'stroke-width':merge?3:1},g);
+    if((merge||newest)&&p.x-lastLabelX>=84){lastLabelX=p.x;
+      const txt=(newest&&!merge?'now: ':'')+c.msg.replace(/^merge:\s*/,'').replace(/ into \w+$/,'');
+      el('text',{x:p.x,y:H-24,'text-anchor':'middle',fill:INK,'font-size':12},g).textContent=txt.length>15?txt.slice(0,14)+'…':txt}
     el('title',{},g).textContent=`${c.msg}\n${c.id} · ${c.br} · ${c.when}`;
     g.onclick=()=>gotoCommit(c.id);g.oncontextmenu=e=>{e.preventDefault();menu(e,commitActions(c),`<b>${esc(c.id)}</b><div class="mp">${esc(c.msg.slice(0,60))}</div>`)}});
 }

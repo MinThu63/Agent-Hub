@@ -48,3 +48,4 @@ your PATH, and start the server with these environment variables:
 ## Status colors
 
 blue running · amber waiting for you · green done · gray idle/stopped
+<!-- diff test -->

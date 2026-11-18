@@ -88,6 +88,65 @@ async function finishTurn(a) {
   a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; broadcast();
 }
 
+const lines = s => s.split('\n').filter(Boolean);
+
+// Facts about a branch that decide which git actions are possible right now.
+async function branchInfo(branch) {
+  const isMain = branch === MAIN;
+  const [behind, ahead] = isMain ? [0, 0]
+    : (await git(['rev-list', '--left-right', '--count', `${MAIN}...${branch}`])).split(/\s+/).map(Number);
+  const a = agents.get(branch);
+  const dir = isMain ? REPO : (a?.dir || path.join(WT_ROOT, branch.replace(/[\\/]/g, '-')));
+  const hasWt = fs.existsSync(dir);
+  const uncommitted = hasWt ? lines(await git(['status', '--porcelain'], dir).catch(() => '')).length : 0;
+  const working = !!a && (a.status === 'running' || a.status === 'waiting');
+  let reason = '';
+  if (working) reason = `${a.name} is still working`;
+  else if (uncommitted) reason = `${uncommitted} uncommitted change${uncommitted > 1 ? 's' : ''} in the worktree`;
+  else if (!ahead) reason = 'No new commits to merge';
+  return { isMain, ahead, behind, agent: a, dir, hasWt, uncommitted, working, reason };
+}
+
+// The right-click menu: every action, whether it can run now, why not, and the exact command.
+async function menuFor(branch) {
+  const i = await branchInfo(branch);
+  const hasOrigin = lines(await git(['remote'])).includes('origin');
+  let upAhead = 0, upBehind = 0, upstream = false;
+  if (hasOrigin) {
+    try { [upBehind, upAhead] = (await git(['rev-list', '--left-right', '--count', `${branch}@{u}...${branch}`])).split(/\s+/).map(Number); upstream = true; } catch {}
+  }
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const wt = `git -C "${i.dir}"`;
+  const items = [];
+
+  // Commit
+  let reason = !i.hasWt ? 'No worktree for this branch' : i.working ? 'Agent is still writing' : !i.uncommitted ? 'No changes to commit' : '';
+  items.push({ id: 'commit', label: 'Commit all changes', hint: i.uncommitted ? plural(i.uncommitted, 'file') : '', cmd: `${wt} add -A && ${wt} commit -m "<message>"`, enabled: !reason, reason });
+
+  // Push (becomes Force push after a rebase made history diverge)
+  const force = upstream && upBehind > 0 && upAhead > 0;
+  reason = !hasOrigin ? 'No remote called "origin" yet' : (upstream && !upAhead && !upBehind) ? 'Already in sync with origin' : '';
+  items.push({ id: 'push', label: force ? 'Force push' : 'Push', force, hint: force ? 'overwrites origin' : upstream ? `↑${upAhead}` : 'first push',
+    cmd: force ? `git push --force-with-lease origin ${branch}` : `git push -u origin ${branch}`, enabled: !reason, reason });
+
+  // Merge
+  reason = i.isMain ? 'This is the main branch' : i.reason;
+  items.push({ id: 'merge', label: `Merge into ${MAIN}`, hint: i.ahead ? plural(i.ahead, 'commit') : '', cmd: `git merge --no-ff ${branch}`, enabled: !reason, reason });
+
+  // Rebase
+  reason = i.isMain ? 'This is the main branch' : !i.hasWt ? 'No worktree for this branch' : i.working ? 'Agent is still working'
+    : i.uncommitted ? 'Commit your changes first' : !i.behind ? `Already on latest ${MAIN}` : '';
+  items.push({ id: 'rebase', label: `Rebase on ${MAIN}`, hint: i.behind ? `${i.behind} behind` : '', cmd: `${wt} rebase ${MAIN}`, enabled: !reason, reason });
+
+  // Remove
+  reason = i.isMain ? 'This is the main branch' : i.working ? 'Agent is still working — stop it first' : '';
+  const loses = i.ahead > 0 || i.uncommitted > 0;
+  items.push({ id: 'delete', label: 'Remove worktree + branch', danger: true, confirm: !reason && loses,
+    hint: loses ? `drops ${i.ahead ? plural(i.ahead, 'commit') : plural(i.uncommitted, 'change')}` : 'fully merged',
+    cmd: `git worktree remove --force "${i.dir}" && git branch -D ${branch}`, enabled: !reason, reason });
+  return { branch, path: i.hasWt ? i.dir : '', items };
+}
+
 // Everything the Changes tab needs for one branch, plus the merge gate.
 async function changesFor(branch) {
   if (branch === MAIN) throw new Error('This is the main branch');
@@ -102,14 +161,7 @@ async function changesFor(branch) {
   let patch = await git(['diff', '--no-color', base, tip]);
   const truncated = patch.length > 400000; if (truncated) patch = patch.slice(0, 400000);
   const commits = lines(await git(['log', '--format=%h%x1f%s%x1f%ar', `${base}..${branch}`])).map(l => { const [id, msg, when] = l.split('\x1f'); return { id, msg, when }; });
-  const [behind, ahead] = (await git(['rev-list', '--left-right', '--count', `${MAIN}...${branch}`])).split(/\s+/).map(Number);
-  const a = agents.get(branch);
-  const wtDir = a?.dir || path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
-  const uncommitted = fs.existsSync(wtDir) ? lines(await git(['status', '--porcelain'], wtDir).catch(() => '')).length : 0;
-  let reason = '';
-  if (a && (a.status === 'running' || a.status === 'waiting')) reason = `${a.name} is still working`;
-  else if (uncommitted) reason = `${uncommitted} uncommitted change${uncommitted > 1 ? 's' : ''} in the worktree`;
-  else if (!ahead) reason = 'No new commits to merge';
+  const { ahead, behind, uncommitted, reason } = await branchInfo(branch);
   return { branch, ahead, behind, files, patch, truncated, commits, uncommitted, gate: { ok: !reason, reason } };
 }
 
@@ -226,14 +278,15 @@ async function runGemini(a) {
   } finally { a.ctl.signal.removeEventListener('abort', kill); kill(); }
 }
 
-async function startAgent(branch, prompt, harness = 'claude') {
+async function startAgent(branch, prompt, harness = 'claude', from) {
   if (agents.has(branch)) throw new Error(`Agent already exists on ${branch}`);
+  if (from && !/^[0-9a-f]{7,40}$/i.test(from)) throw new Error('Invalid starting commit');
   if (!['claude', 'gemini'].includes(harness)) throw new Error('Unknown agent type');
   if (harness === 'gemini' && !process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set for the server');
   const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
   fs.mkdirSync(WT_ROOT, { recursive: true });
   const exists = (await git(['branch', '--list', branch])).length > 0;
-  await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, MAIN]);
+  await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, from || MAIN]);
   const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, h: harness, log: [], ctl: new AbortController() };
   mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt);
   agents.set(branch, a); broadcast();
@@ -260,32 +313,48 @@ function sendToAgent(branch, raw) {
 async function action(msg) {
   const { type, branch } = msg;
   switch (type) {
-    case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim(), msg.harness || 'claude');
+    case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim(), msg.harness || 'claude', msg.from);
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
     case 'send': return sendToAgent(branch, msg.text);
     case 'stop': agents.get(branch)?.ctl.abort(); return;
+    // Every git action re-checks its conditions here (the menu may be stale) and reports the command it ran.
     case 'commit': {
-      const wt = (await readState()).worktrees.find(w => w.br === branch);
-      await git(['add', '-A'], wt.path);
-      await git(['-c', 'user.name=You', '-c', 'user.email=you@local', 'commit', '-m', msg.message || 'manual commit'], wt.path);
-      return;
+      const i = await branchInfo(branch);
+      if (!i.hasWt) throw new Error('No worktree for this branch');
+      if (i.working) throw new Error(`Can't commit: ${i.agent.name} is still writing`);
+      if (!i.uncommitted) throw new Error('No changes to commit');
+      const m = (msg.message || '').trim() || 'manual commit';
+      await git(['add', '-A'], i.dir);
+      await git(['-c', 'user.name=You', '-c', 'user.email=you@local', 'commit', '-m', m], i.dir);
+      return notify(`✓ git commit -m "${m}"`);
     }
     case 'merge': {
       const gate = (await changesFor(branch)).gate;
       if (!gate.ok) throw new Error(`Can't merge: ${gate.reason}`);
       try { await git(['merge', '--no-ff', '-m', `merge: ${branch} into ${MAIN}`, branch]); }
-      catch (e) { await git(['merge', '--abort']).catch(() => {}); throw new Error('Merge conflict — merge aborted'); }
-      cleanup(branch, false); notify(`Merged ${branch}`); return;
+      catch (e) { await git(['merge', '--abort']).catch(() => {}); throw new Error('Merge conflict — merge aborted, main is unchanged'); }
+      cleanup(branch, false); return notify(`✓ git merge --no-ff ${branch}`);
     }
     case 'rebase': {
-      const wt = (await readState()).worktrees.find(w => w.br === branch);
-      try { await git(['rebase', MAIN], wt.path); } catch { await git(['rebase', '--abort'], wt.path).catch(() => {}); throw new Error('Rebase conflict — aborted'); }
-      return;
+      const i = await branchInfo(branch);
+      if (i.isMain) throw new Error('This is the main branch');
+      if (!i.hasWt) throw new Error('No worktree for this branch');
+      if (i.working) throw new Error(`Can't rebase: ${i.agent.name} is still working`);
+      if (i.uncommitted) throw new Error("Can't rebase: commit your changes first");
+      if (!i.behind) throw new Error(`Already on latest ${MAIN}`);
+      try { await git(['rebase', MAIN], i.dir); } catch { await git(['rebase', '--abort'], i.dir).catch(() => {}); throw new Error('Rebase conflict — aborted, branch is unchanged'); }
+      return notify(`✓ git rebase ${MAIN}`);
     }
-    case 'push': await git(['push', '-u', 'origin', branch]); notify(`Pushed ${branch}`); return;
+    case 'push': {
+      if (!lines(await git(['remote'])).includes('origin')) throw new Error('No remote called "origin" yet — add one with: git remote add origin <url>');
+      const args = msg.force ? ['push', '--force-with-lease', 'origin', branch] : ['push', '-u', 'origin', branch];
+      await git(args); return notify(`✓ git ${args.join(' ')}`);
+    }
     case 'delete': {
-      if (branch === MAIN) throw new Error('Cannot delete main');
-      agents.get(branch)?.ctl.abort(); cleanup(branch, true); return;
+      if (branch === MAIN) throw new Error('This is the main branch');
+      const a = agents.get(branch);
+      if (a && (a.status === 'running' || a.status === 'waiting')) throw new Error(`${a.name} is still working — stop it first`);
+      await cleanup(branch, true); return notify(`✓ git worktree remove + git branch -D ${branch}`);
     }
   }
 }
@@ -312,7 +381,8 @@ wss.on('connection', async ws => {
   ws.on('message', async raw => {
     try {
       const m = JSON.parse(raw);
-      if (m.type === 'changes') ws.send(JSON.stringify({ type: 'changes', branch: m.branch, data: await changesFor(m.branch).catch(e => ({ branch: m.branch, error: e.message })) }));
+      if (m.type === 'menu') ws.send(JSON.stringify({ type: 'menu', rid: m.rid, data: await menuFor(m.branch) }));
+      else if (m.type === 'changes') ws.send(JSON.stringify({ type: 'changes', branch: m.branch, data: await changesFor(m.branch).catch(e => ({ branch: m.branch, error: e.message })) }));
       else await action(m);
     } catch (e) { notify(e.message, true); }
     broadcast();

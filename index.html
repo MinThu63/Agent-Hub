@@ -695,6 +695,8 @@ function changesHtml(){
   let h=`<div class="sum">${d.files.length} file${d.files.length===1?'':'s'} <b class="pa">+${add}</b> <b class="pd">−${del}</b> · ${d.ahead} commit${d.ahead===1?'':'s'} · ${d.behind?`${d.behind} behind ${esc(S.main)}`:`up to date with ${esc(S.main)}`}</div>`;
   if(d.uncommitted)h+=`<div class="ask" style="border-color:var(--line)">${d.uncommitted} change${d.uncommitted>1?'s':''} not committed yet — they are not in the diff below.</div>`;
   const ag=agentOf(PANEL),rcs=ag?.review?.status==='done'?ag.review.comments:[];
+  if(d.conflicts?.length){const busy=ag&&(ag.status==='running'||ag.status==='waiting');
+    h+=`<div class="ask" style="border-color:var(--danger);background:#fdf3f2"><b>Would conflict with ${esc(S.main)}</b> in <code>${d.conflicts.map(esc).join(', ')}</code>. Other work merged since this branch started changed the same lines, so merging now would fail.<div class="req"><button class="ok" data-fix="1" ${busy?'disabled':''}>Ask ${esc(agentLabel(ag?.h))} to fix it</button></div></div>`}
   if(ag&&PANEL!==PM)h+=reviewHtml(ag,d);
   h+=d.files.length?d.files.map(f=>{const key=PANEL+'|'+f.file,open=EXP.has(key),i=f.file.lastIndexOf('/');
     return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file],f.file,rcs):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
@@ -731,6 +733,8 @@ function renderPanel(){
     if(k==='ask')send({type:'review',branch:PANEL,reviewer:$('#rvSel')?.value});
     else if(k==='send')send({type:'review_send',branch:PANEL});
     else if(k==='dismissall')send({type:'review_dismiss',branch:PANEL})});
+  pb.querySelectorAll('[data-fix]').forEach(b=>b.onclick=()=>{const files=(CH[PANEL]?.conflicts||[]).join(', ');
+    send({type:'send',branch:PANEL,text:`The ${S.main} branch now has changes that conflict with yours in: ${files}. Please run "git merge ${S.main}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary of what you did.`});FORCE_BOTTOM=true;setTab('chat')});
   pb.querySelectorAll('[data-rvc]').forEach(b=>b.onclick=()=>send({type:'review_dismiss',branch:PANEL,ids:+b.dataset.rvc}));
   const rsel=$('#rvSel');if(rsel)rsel.onchange=()=>{RV_PICK=rsel.value};
   pb.querySelectorAll('[data-f]').forEach(r=>r.onclick=()=>{EXP.has(r.dataset.f)?EXP.delete(r.dataset.f):EXP.add(r.dataset.f);renderPanel()});

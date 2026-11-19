@@ -7,6 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
@@ -95,6 +96,15 @@ async function finishTurn(a) {
 
 const lines = s => s.split('\n').filter(Boolean);
 
+// Would merging this branch into main conflict? A dry run (git merge-tree) touches nothing; returns the conflicting files.
+async function conflictFiles(branch) {
+  try { await git(['merge-tree', '--write-tree', '--name-only', '--no-messages', MAIN, branch]); return []; }
+  catch (e) {
+    if (e.code !== 1) return []; // exit 1 = conflicts; anything else (old git, error) = don't claim a conflict
+    return lines(String(e.stdout || '')).slice(1).map(s => s.trim()).filter(Boolean); // first line is the result tree id
+  }
+}
+
 // Facts about a branch that decide which git actions are possible right now.
 async function branchInfo(branch) {
   const isMain = branch === MAIN;
@@ -106,13 +116,15 @@ async function branchInfo(branch) {
   const uncommitted = hasWt ? lines(await git(['status', '--porcelain'], dir).catch(() => '')).length : 0;
   const working = !!a && (a.status === 'running' || a.status === 'waiting');
   let reason = '';
+  const conflicts = !isMain && ahead ? await conflictFiles(branch) : [];
   const openIssues = a?.review?.status === 'done' ? a.review.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
   if (working) reason = `${a.name} is still working`;
   else if (a?.review?.status === 'running') reason = `${a.review.reviewer} is still reviewing`;
   else if (uncommitted) reason = `${uncommitted} uncommitted change${uncommitted > 1 ? 's' : ''} in the worktree`;
   else if (openIssues) reason = `${openIssues} review issue${openIssues > 1 ? 's' : ''} still open — send ${openIssues > 1 ? 'them' : 'it'} to the author or dismiss`;
+  else if (conflicts.length) reason = `Would conflict with ${MAIN} in ${conflicts.slice(0, 3).join(', ')}${conflicts.length > 3 ? '…' : ''} — ask the agent to update from ${MAIN} first`;
   else if (!ahead) reason = 'No new commits to merge';
-  return { isMain, ahead, behind, agent: a, dir, hasWt, uncommitted, working, reason };
+  return { isMain, ahead, behind, agent: a, dir, hasWt, uncommitted, working, conflicts, reason };
 }
 
 // The right-click menu: every action, whether it can run now, why not, and the exact command.
@@ -169,8 +181,8 @@ async function changesFor(branch) {
   let patch = await git(['diff', '--no-color', base, tip]);
   const truncated = patch.length > 400000; if (truncated) patch = patch.slice(0, 400000);
   const commits = lines(await git(['log', '--format=%h%x1f%s%x1f%ar', `${base}..${branch}`])).map(l => { const [id, msg, when] = l.split('\x1f'); return { id, msg, when }; });
-  const { ahead, behind, uncommitted, reason } = await branchInfo(branch);
-  return { branch, tip, ahead, behind, files, patch, truncated, commits, uncommitted, gate: { ok: !reason, reason } };
+  const { ahead, behind, uncommitted, reason, conflicts } = await branchInfo(branch);
+  return { branch, tip, ahead, behind, files, patch, truncated, commits, uncommitted, conflicts, gate: { ok: !reason, reason } };
 }
 
 // ---------- broadcast ----------
@@ -179,7 +191,8 @@ let timer;
 const broadcast = () => { clearTimeout(timer); timer = setTimeout(async () => {
   try { await tickPlans().catch(e => console.error('plans', e.message));
     const s = JSON.stringify({ type: 'state', state: await readState() });
-    for (const c of wss.clients) if (c.readyState === 1) c.send(s); } catch (e) { console.error('state', e.message); }
+    for (const c of wss.clients) if (c.readyState === 1) c.send(s);
+    savePm(); } catch (e) { console.error('state', e.message); }
 }, 60); };
 const notify = (msg, error = false) => { const s = JSON.stringify({ type: 'toast', msg, error });
   for (const c of wss.clients) if (c.readyState === 1) c.send(s); };
@@ -507,17 +520,58 @@ The boss approves it in the UI. Never say work has started until the status show
 \`\`\`
 Only propose merging a branch whose status is finished. The boss approves in the UI. Merge dependencies first.
 A "review" action asks a different worker (pick a different one than the author, in "agent") to read a finished branch and leave comments; the status block shows each branch's review ("review: none / running / approved / N issue(s) open"). For anything non-trivial, propose a review before proposing the merge, and do not propose merging a branch that has open review issues until they are sent back to the author or dismissed.
+When the status shows "WOULD CONFLICT" or "File overlaps", warn the boss in plain words before any merge: say which branches and files, recommend a merge order (merge the cleaner one first), and propose a "tell" action asking the other agent to update from ${MAIN}: it should run "git merge ${MAIN}" in its worktree, resolve the conflicts keeping both sides' intent, commit, and report. Never propose merging a branch that would conflict.
 6. Keep replies short and plain, no jargon. You are the boss's only point of contact: summarise, recommend, and ask for decisions.`;
 
 let pm = null;
 const starting = new Set();
 
+// ---- PM memory: the conversation and plans are saved per project and restored after a restart ----
+const PM_FILE = path.join(HERE, '.agent-graph', `pm-${crypto.createHash('sha1').update(REPO.toLowerCase()).digest('hex').slice(0, 8)}.json`);
+let pmSavedJson = '';
+function savePm() {
+  if (!pm?.log.length) return;
+  try {
+    const json = JSON.stringify({ v: 1, savedAt: Date.now(), seq: LOGSEQ, log: pm.log.slice(-400) });
+    if (json === pmSavedJson) return; // unchanged since the last save
+    fs.mkdirSync(path.dirname(PM_FILE), { recursive: true }); fs.writeFileSync(PM_FILE, json); pmSavedJson = json;
+  } catch {}
+}
+function loadPm() {
+  try {
+    const d = JSON.parse(fs.readFileSync(PM_FILE, 'utf8'));
+    if (!Array.isArray(d.log) || !d.log.length) return;
+    LOGSEQ = Math.max(LOGSEQ, d.seq || 0, ...d.log.map(e => e.id || 0));
+    // An approval doesn't survive a restart: tasks that hadn't started must be approved again.
+    for (const e of d.log) for (const b of e.blocks || []) if (b.type === 'plan') for (const t of b.tasks) if (!t.started) t.approved = false;
+    pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: d.log, ctl: new AbortController(), started: false };
+    mkInbox(pm); addLog(pm, 'Restored your earlier conversation. Agents that were running before the restart have stopped.', 'note');
+  } catch {}
+}
+// A short summary of the earlier conversation, given to a fresh PM engine with the boss's next message.
+function buildBriefing(log) {
+  const part = [];
+  for (const e of log.slice(-30)) {
+    if (e.kind === 'user') part.push(`Boss: ${e.text.slice(0, 400)}`);
+    else if (e.kind === 'text') {
+      if (e.text) part.push(`You (PM): ${e.text.slice(0, 400)}`);
+      for (const b of e.blocks || []) {
+        if (b.type === 'plan') part.push(`(You proposed a plan: ${b.summary || ''} Tasks: ${b.tasks.map(t => `${t.branch} [${t.agent}] ${t.title}`).join('; ')}${b.dismissed ? ' — dismissed' : ''})`);
+        else if (b.type === 'actions') part.push(`(You proposed: ${b.items.map(i => `${i.do} ${i.branch} → ${i.status}`).join('; ')})`);
+      }
+    }
+  }
+  const text = part.join('\n').slice(-4000);
+  return text ? `[Memory — you are resuming after a restart. Worker agents from before are no longer running, though their branches may still exist. Recent conversation:\n${text}\n— end of memory —]` : '';
+}
+
 function ensurePm() {
-  if (pm && pm.status !== 'idle') return pm;
+  if (pm && pm.started && pm.status !== 'idle') return pm;
   const old = pm;
-  pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: old?.log || [], ctl: new AbortController() };
+  pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: old?.log || [], ctl: new AbortController(), started: true,
+    briefing: old?.log?.length ? buildBriefing(old.log) : '' };
   mkInbox(pm);
-  if (old) addLog(pm, 'PM restarted — it no longer remembers the earlier conversation, but plans above still work.', 'note');
+  if (old?.started) addLog(pm, 'PM restarted — it has a summary of the earlier conversation.', 'note');
   const me = pm;
   (async () => {
     try { await runClaude(me); }
@@ -528,40 +582,48 @@ function ensurePm() {
 }
 
 async function statusText() {
-  const out = [];
+  const out = [], fileSets = new Map();
   for (const [b, a] of agents) {
-    let ahead = 0, files = [];
+    let ahead = 0, files = [], conflicts = [];
     try {
-      ahead = (await branchInfo(b)).ahead;
-      files = lines(await git(['diff', '--name-only', await git(['merge-base', MAIN, b]), b])).slice(0, 8);
+      const info = await branchInfo(b); ahead = info.ahead; conflicts = info.conflicts || [];
+      const all = lines(await git(['diff', '--name-only', await git(['merge-base', MAIN, b]), b]));
+      fileSets.set(b, new Set(all)); files = all.slice(0, 8);
     } catch {}
     const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''}` }[a.status];
     const rv = a.review, issues = rv?.status === 'done' ? rv.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
     const review = !rv ? 'none' : rv.status === 'running' ? `running (${rv.reviewer})` : rv.status === 'error' ? 'failed' : rv.verdict === 'approve' && !issues ? `approved by ${rv.reviewer}` : `${issues} issue(s) open, reviewed by ${rv.reviewer}`;
-    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; doing: ${(a.task || '').slice(0, 100)}`);
+    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; ${conflicts.length ? `WOULD CONFLICT with ${MAIN} in ${conflicts.join(', ')}; ` : ''}doing: ${(a.task || '').slice(0, 100)}`);
   }
-  return out.length ? out.join('\n') : '(no worker agents yet)';
+  const names = [...fileSets.keys()], overlaps = [];
+  for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
+    const shared = [...fileSets.get(names[i])].filter(f => fileSets.get(names[j]).has(f));
+    if (shared.length) overlaps.push(`- ${names[i]} and ${names[j]} both change ${shared.join(', ')} (once one is merged, the other will conflict)`);
+  }
+  return out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)';
 }
 
 async function sendToPm(raw) {
   const text = (raw || '').trim(); if (!text) return;
   const p = ensurePm();
   addLog(p, text, 'user'); p.status = 'running'; p.task = 'Thinking…';
-  p.push(`${text}\n\n<status>\n${await statusText()}\n</status>`); broadcast();
+  const pre = p.briefing ? p.briefing + '\n\n' : ''; p.briefing = '';
+  p.push(`${pre}${text}\n\n<status>\n${await statusText()}\n</status>`); broadcast();
 }
 
 // Worker events are batched and handed to the PM so it can brief the boss.
 let evBuf = [], evTimer = null;
 function pmEvent(a, what, extra = '') {
-  if (!pm || pm.status === 'idle' || a.pm) return;
+  if (!pm || !pm.started || pm.status === 'idle' || a.pm) return;
   evBuf.push(`- ${a.branch} [${a.h}] ${what}${extra ? ': ' + extra : ''}`);
   clearTimeout(evTimer); evTimer = setTimeout(flushEvents, 3000);
 }
 async function flushEvents() {
-  const evs = evBuf.splice(0); if (!evs.length || !pm || pm.status === 'idle') return;
+  const evs = evBuf.splice(0); if (!evs.length || !pm || !pm.started || pm.status === 'idle') return;
   addLog(pm, evs.map(e => e.slice(2)).join('\n'), 'note');
   pm.status = 'running'; pm.task = 'Thinking…';
-  pm.push(`[system events — not from the boss]\n${evs.join('\n')}\n\nBriefly tell the boss what happened and what you recommend next.\n\n<status>\n${await statusText()}\n</status>`);
+  const pre = pm.briefing ? pm.briefing + '\n\n' : ''; pm.briefing = '';
+  pm.push(`${pre}[system events — not from the boss]\n${evs.join('\n')}\n\nBriefly tell the boss what happened and what you recommend next.\n\n<status>\n${await statusText()}\n</status>`);
   broadcast();
 }
 
@@ -750,6 +812,8 @@ wss.on('connection', async ws => {
 if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: node server.mjs <path-to-git-repo> [port]`); process.exit(1); }
 try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
 catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
+loadPm();
+process.on('exit', savePm);
 server.listen(PORT, '127.0.0.1', () => console.log(`Agent Graph → http://localhost:${PORT}  (repo: ${REPO}, main: ${MAIN})`));
 
 // When started by the hub, exit if the hub goes away (so no orphan server keeps a port or agents alive).

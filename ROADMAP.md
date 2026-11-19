@@ -21,11 +21,14 @@
 - All agents screen: every project's team side by side, with one inbox for approvals from any project
   (Allow/Deny and Merge work without switching projects)
 
+- PM Level 2: the PM's chat and plans are saved per project and restored after a restart (it resumes with a
+  summary; plan approvals must be re-given). Conflicts are detected before merging (git merge-tree dry run):
+  the merge gate explains them, the Changes tab offers "Ask the agent to fix it", and the PM warns about
+  overlapping files and recommends a merge order.
+
 ## Next (not built yet)
 1. **Subagents** — an agent can spawn helper agents, shown as small dots under the parent.
-2. **PM Level 2** — PM flags likely file conflicts before merging and remembers the conversation across restarts
-   (it currently forgets the chat when restarted; plans survive).
-3. **Small-window layout** and a **light/dark toggle**.
+2. **Small-window layout** and a **light/dark toggle**.
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

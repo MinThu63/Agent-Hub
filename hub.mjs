@@ -25,16 +25,63 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const git = async (cwd, a) => (await run('git', a, { cwd })).stdout.trim();
 
-// A project must be a folder that is a Git project with at least one commit.
-async function resolveRepo(input) {
+// ---- setting up a folder that isn't a Git project yet (only after the user confirms) ----
+// What the first commit leaves out. These go in .git/info/exclude, which is local and never committed or shown.
+const EXCLUDES = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.env', '.env.*', '*.log', '.DS_Store', 'Thumbs.db', '*.pem', '*.key'];
+const SKIP_DIR = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__']);
+const SKIP_FILE = f => /^\.env(\..*)?$/.test(f) || /\.(log|pem|key)$/i.test(f) || f === '.DS_Store' || f === 'Thumbs.db';
+const MAX_FILES = 20000;
+// Roughly what would be saved: file count and size (stops counting past MAX_FILES).
+function previewFolder(dir) {
+  let files = 0, bytes = 0; const stack = [dir];
+  while (stack.length) {
+    const d = stack.pop(); let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) { if (!SKIP_DIR.has(e.name)) stack.push(path.join(d, e.name)); }
+      else if (e.isFile() && !SKIP_FILE(e.name)) {
+        files++; try { bytes += fs.statSync(path.join(d, e.name)).size; } catch {}
+        if (files > MAX_FILES) return { files, bytes, capped: true, empty: false };
+      }
+    }
+  }
+  return { files, bytes, capped: false, empty: files === 0 };
+}
+const needsSetup = (kind, preview) => Object.assign(new Error('This folder needs to be set up first.'), { setup: { kind, ...preview } });
+async function firstCommit(top) {
+  const preview = previewFolder(top);
+  if (preview.capped) throw new Error(`That folder has more than ${MAX_FILES.toLocaleString()} files, which is too many to set up automatically. Choose the folder of one project, or set it up yourself with git.`);
+  const ex = path.join(top, '.git', 'info', 'exclude');
+  try {
+    fs.mkdirSync(path.dirname(ex), { recursive: true });
+    const cur = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
+    if (!cur.includes('# added by Agent Graph')) fs.appendFileSync(ex, `${cur && !cur.endsWith('\n') ? '\n' : ''}# added by Agent Graph: keeps secrets and junk out of the first commit\n${EXCLUDES.join('\n')}\n`);
+  } catch {}
+  await git(top, ['add', '-A']);
+  const id = []; // use the user's own Git identity if they have one; otherwise a neutral one just for this commit
+  if (!(await git(top, ['config', 'user.name']).catch(() => ''))) id.push('-c', 'user.name=Agent Graph');
+  if (!(await git(top, ['config', 'user.email']).catch(() => ''))) id.push('-c', 'user.email=agent-graph@localhost');
+  await git(top, [...id, 'commit', '-q', '--allow-empty', '-m', 'Initial commit']);
+}
+
+// A project is a folder that is a Git project with at least one commit. If it isn't yet, offer to set it up
+// (the caller must pass setup=true after the user confirms).
+async function resolveRepo(input, setup = false) {
   const dir = path.resolve(String(input || '').trim().replace(/^["']|["']$/g, ''));
   if (!String(input || '').trim()) throw new Error('Enter the folder of your project.');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`That folder doesn't exist: ${dir}`);
-  let top;
-  try { top = path.resolve(await git(dir, ['rev-parse', '--show-toplevel'])); }
-  catch { throw new Error("That folder isn't a Git project yet. In that folder run: git init, add your files, and make a first commit. Then add it again."); }
-  try { await git(top, ['rev-parse', 'HEAD']); }
-  catch { throw new Error('That Git project has no commits yet. Make a first commit, then add it again.'); }
+  let top = null;
+  try { top = path.resolve(await git(dir, ['rev-parse', '--show-toplevel'])); } catch {}
+  if (!top) {
+    if (!setup) throw needsSetup('init', previewFolder(dir));
+    await git(dir, ['init', '-q', '-b', 'main']); top = dir;
+  }
+  let hasCommit = true;
+  try { await git(top, ['rev-parse', 'HEAD']); } catch { hasCommit = false; }
+  if (!hasCommit) {
+    if (!setup) throw needsSetup('commit', previewFolder(top));
+    await firstCommit(top);
+  }
   return top;
 }
 
@@ -95,8 +142,8 @@ async function startProject(pr) {
   if (pr.proc === proc && pr.status !== 'online') { pr.status = 'offline'; pr.error = ('The project server did not start. ' + tail.trim()).slice(0, 300); broadcastProjects(); }
 }
 
-async function addProject(input, name) {
-  const top = await resolveRepo(input), id = idOf(top);
+async function addProject(input, name, setup = false) {
+  const top = await resolveRepo(input, setup), id = idOf(top);
   if (projects.has(id)) return projects.get(id);
   const pr = { id, path: top, name: (name || '').trim().slice(0, 40) || path.basename(top), status: 'starting', error: '', restarts: 0 };
   projects.set(id, pr); save(); broadcastProjects(); startProject(pr);
@@ -125,8 +172,8 @@ wss.on('connection', ws => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     try {
       if (m.type === 'hub_add') {
-        try { const pr = await addProject(m.path, m.name); sendTo(ws, { type: 'hub_added', id: pr.id }); }
-        catch (e) { sendTo(ws, { type: 'hub_error', msg: e.message }); }
+        try { const pr = await addProject(m.path, m.name, m.setup === true); sendTo(ws, { type: 'hub_added', id: pr.id }); }
+        catch (e) { sendTo(ws, { type: 'hub_error', msg: e.message, setup: e.setup }); }
       } else if (m.type === 'hub_remove') removeProject(m.id);
       else { // everything else belongs to one project's server
         const pr = projects.get(m.project);

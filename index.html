@@ -177,6 +177,7 @@
   .acard .ct{display:flex;gap:8px;align-items:center}.acard .ct b{flex:1;min-width:0;font-family:var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .acard .cs{color:var(--dim);font-size:12px;margin:4px 0;word-break:break-word}
   .pn2{font-size:11px;background:#d97706;color:#fff;border-radius:999px;padding:0 8px;font-weight:700}
+  #pSetup code{display:inline;padding:1px 6px;margin:0;font-size:12px}
   /* helpers (subagents) */
   .sub{border:1px dashed var(--line);background:var(--card);border-radius:10px;padding:8px 10px;margin:8px 0 8px 18px}
   .sub .sdot{width:9px;height:9px;border-radius:50%;background:var(--run);flex:none}
@@ -324,9 +325,10 @@
     <b style="font:600 17px var(--serif)">Add a project</b>
     <label>Project folder</label>
     <input id="pPath" placeholder="C:\Users\you\projects\my-app" required autocomplete="off">
-    <div class="hint">Any folder that is a Git project with at least one commit. Adding it never changes your files.</div>
+    <div class="hint">Any folder. If it isn't a Git project yet, Agent Graph can set it up for you (you'll be asked first). Your own files are never changed.</div>
     <label>Name (optional)</label>
     <input id="pName" placeholder="my-app" autocomplete="off">
+    <div id="pSetup" class="ask" hidden></div>
     <div id="pErr" class="hint" style="color:var(--danger)" hidden></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
       <button type="button" id="pCancel">Cancel</button><button class="pri" id="pGo" type="submit">Add project</button>
@@ -374,7 +376,7 @@ function connect(){
   ws.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.type==='projects'){applyProjects(m.list);return}
     if(m.type==='hub_added'){closeProjDlg();selectProject(m.id);return}
-    if(m.type==='hub_error'){const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
+    if(m.type==='hub_error'){if(m.setup){showSetup(m.setup);return}const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
     const mine=!m.project||m.project===CUR;
     if(m.type==='state'){const p=PROJ[m.project];if(p)p.state=m.state;
       if(!mine){renderTop();if(GLOBAL.includes(VIEW))render();return}
@@ -460,9 +462,23 @@ function renderAll(){
   v.querySelectorAll('[data-aopen]').forEach(c=>c.onclick=e=>{e.stopPropagation();const [pid,br]=c.dataset.aopen.split('|');open(pid,()=>{PANEL=null;openPanel(br)})});
 }
 // Add-project dialog
-function openProjDlg(){$('#pErr').hidden=true;$('#pGo').disabled=false;$('#projDlg').showModal();setTimeout(()=>$('#pPath').focus(),0)}
-function closeProjDlg(){const d=$('#projDlg');if(d.open)d.close();$('#pPath').value='';$('#pName').value=''}
-$('#projForm').onsubmit=e=>{e.preventDefault();$('#pErr').hidden=true;$('#pGo').disabled=true;send({type:'hub_add',path:$('#pPath').value,name:$('#pName').value})};
+let SETUP_OK=false; // true once the user has been shown what setting up a folder does (the next submit confirms it)
+function resetSetup(){SETUP_OK=false;$('#pSetup').hidden=true;$('#pGo').textContent='Add project'}
+const fmtBytes=b=>b<1048576?Math.max(1,Math.round(b/1024))+' KB':b<1073741824?(b/1048576).toFixed(b<10485760?1:0)+' MB':(b/1073741824).toFixed(1)+' GB';
+function showSetup(s){
+  $('#pGo').disabled=false;
+  if(s.capped){const x=$('#pErr');x.textContent='That folder has more than 20,000 files, which is too many to set up automatically. Choose the folder of one project instead.';x.hidden=false;return}
+  const n=s.files.toLocaleString()+(s.files===1?' file':' files'),size=fmtBytes(s.bytes),what=s.kind==='init'
+    ?(s.empty?'This folder is empty. Agent Graph can start a new project here: it will run <code>git init</code> and make an empty first commit. Then you can ask the PM to build something.'
+      :`This folder isn't a Git project yet. Agent Graph can set it up: it will run <code>git init</code> and save your current files (about ${n}, ${size}) as the first commit.`)
+    :(s.empty?'This Git project has no commits yet. Agent Graph can make an empty first commit.'
+      :`This Git project has no commits yet. Agent Graph can save your current files (about ${n}, ${size}) as its first commit.`);
+  $('#pSetup').innerHTML=`<b>Set this folder up?</b><div class="pm">${what}</div>${s.empty?'':'<div class="pm">Passwords and junk (<code>.env</code> files, keys, <code>node_modules</code>, logs) are left out. Nothing is uploaded anywhere.</div>'}`;
+  $('#pSetup').hidden=false;$('#pErr').hidden=true;SETUP_OK=true;$('#pGo').textContent='Set up and add'}
+$('#pPath').addEventListener('input',resetSetup); // a different folder needs its own confirmation
+function openProjDlg(){$('#pErr').hidden=true;resetSetup();$('#pGo').disabled=false;$('#projDlg').showModal();setTimeout(()=>$('#pPath').focus(),0)}
+function closeProjDlg(){const d=$('#projDlg');if(d.open)d.close();$('#pPath').value='';$('#pName').value='';resetSetup()}
+$('#projForm').onsubmit=e=>{e.preventDefault();$('#pErr').hidden=true;$('#pGo').disabled=true;send({type:'hub_add',path:$('#pPath').value,name:$('#pName').value,setup:SETUP_OK})};
 $('#pCancel').onclick=closeProjDlg;
 
 // ---------- shared helpers ----------

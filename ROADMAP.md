@@ -35,6 +35,10 @@
   chat and as a small dot beside the agent on the orbit, with live activity and a final report. A helper's risky
   actions still ask the boss first (the request says which helper asked). Gemini has no helpers.
 
+- Add project can set a folder up: if it isn't a Git project (or has no commits), the dialog explains what will
+  happen and one click runs git init and a first commit. Secrets and junk (.env, keys, node_modules, logs) are
+  excluded through .git/info/exclude, so no visible file is added. Empty folders get an empty first commit.
+
 ## Next (not built yet)
 - Nothing planned. Ideas below, or whatever real use shows is awkward.
 

@@ -36,6 +36,9 @@
   PLANNED, WORKING and NEEDS YOU, signals trail from the PM while they work, and merged tasks flow into `main` (MERGED count).
   Start/Approve, Allow/Deny, Review/Merge and Resume buttons sit beside each task; click a point to open its panel.
   Shares the "Classic view" toggle with the Command tab; narrow windows (under 760px) keep the card board.
+- All agents "Mesh headers": every project card starts with a small live Mesh (PM sphere with its agents as points; working agents
+  send signals, waiting ones swell, merged ones flow into the PM). One shared WebGL renderer draws all of them, charcoal on paper in
+  Light mode and white on graphite in Dark mode; click a header to open the project. Uses the same "Classic view" setting as the Command tab.
 - Light/dark theme: Warm paper (light) and Graphite (dark, neutral greys with a white accent), a toggle in the top bar, the choice is remembered,
   and until you choose it follows the system setting. All colors are theme variables.
 

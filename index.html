@@ -4,12 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent Graph</title>
+<script>
+// Pick the theme before the page paints (no flash): the saved choice, otherwise the system setting.
+(function(){var t=null;try{t=localStorage.getItem('ag-theme')}catch(e){}
+  if(t!=='light'&&t!=='dark')t=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';
+  document.documentElement.setAttribute('data-theme',t)})();
+</script>
 <style>
   /* Warm paper theme */
-  :root{--bg:#f5efe3;--panel:#fffaf0;--line:#e0d5bd;--text:#2b2417;--dim:#7a6f5a;
+  :root{color-scheme:light;--bg:#f5efe3;--panel:#fffaf0;--line:#e0d5bd;--text:#2b2417;--dim:#7a6f5a;
     --run:#1d4ed8;--wait:#b45309;--ring-wait:#d97706;--done:#15803d;--idle:#9a8f78;--accent:#a21caf;--danger:#b91c1c;
     --t-accent:#f3e1f5;--t-wait:#fde9c0;--t-done:#e3f1dc;--t-danger:#f8dede;--code:#efe6d2;--hover:#2b24170d;
+    --card:#ffffff;--bubble:#efe7d4;--ask-bg:#fffbef;--plan-bg:#fbf1fc;--plan-line:#d99be6;--diff-bg:#fffdf8;
+    --ok-bg:#f3f9ee;--no-bg:#fdf3f2;--track:#e7dcc3;--line-working:#9db4ee;--line-merged:#9ccf9c;
+    --inbox-line:#e9c98a;--inbox-code:#fff7e0;--on-need:#7c3a06;--on-chip:#6b1478;--user-text:#3b0764;
+    --on-pri:#ffffff;--pri-hover:#86198f;--scrim:#2b24174d;--backdrop:#2b241766;
     --serif:Georgia,"Times New Roman",serif;--shadow:0 8px 24px #2b24172e}
+  /* Twilight: the dark theme */
+  :root[data-theme="dark"]{color-scheme:dark;--bg:#14122b;--panel:#1d1a3a;--line:#322e5c;--text:#ece9ff;--dim:#9a95c9;
+    --run:#60a5fa;--wait:#fbbf24;--ring-wait:#f59e0b;--done:#4ade80;--idle:#7c78a8;--accent:#e879f9;--danger:#fb7185;
+    --t-accent:#3a1f4d;--t-wait:#3a2a0e;--t-done:#123a22;--t-danger:#4a1d28;--code:#262247;--hover:#ffffff12;
+    --card:#252145;--bubble:#2a2650;--ask-bg:#33270f;--plan-bg:#2b1a38;--plan-line:#6a3a80;--diff-bg:#18162f;
+    --ok-bg:#12301d;--no-bg:#3d1a24;--track:#322e5c;--line-working:#3a5090;--line-merged:#2f6b45;
+    --inbox-line:#6a4a14;--inbox-code:#4a3512;--on-need:#fbbf24;--on-chip:#f0abfc;--user-text:#f5d0fe;
+    --on-pri:#1a0a22;--pri-hover:#f0abfc;--scrim:#00000099;--backdrop:#000000a6;--shadow:0 8px 24px #00000088}
   *{box-sizing:border-box}
   [hidden]{display:none !important}
   body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;height:100vh;overflow:hidden;display:flex;flex-direction:column}
@@ -19,7 +37,7 @@
   .logo{font:600 18px var(--serif);letter-spacing:.01em;margin-right:6px}
   .chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:3px 11px;white-space:nowrap}
   .chip i{width:8px;height:8px;border-radius:50%;display:inline-block}
-  .chip.need{background:var(--t-wait);border-color:var(--ring-wait);color:#7c3a06;cursor:pointer;font-weight:600}
+  .chip.need{background:var(--t-wait);border-color:var(--ring-wait);color:var(--on-need);cursor:pointer;font-weight:600}
   .sp{flex:1}
   .conn{font-size:12px}.conn.off{color:var(--danger)}.conn.on{color:var(--done)}
   /* layout */
@@ -27,7 +45,7 @@
   #rail{width:132px;flex:none;padding:14px 10px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
   #rail .nav{text-align:left;border:1px solid transparent;background:none;padding:9px 12px;border-radius:10px;color:var(--dim);font-weight:500}
   #rail .nav:hover{background:var(--hover);border-color:transparent}
-  #rail .nav.on{background:var(--t-accent);border-color:var(--accent);color:#6b1478}
+  #rail .nav.on{background:var(--t-accent);border-color:var(--accent);color:var(--on-chip)}
   #rail .legend{margin-top:auto;font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:5px;padding:0 4px}
   #stage{flex:1;min-width:0;display:flex;flex-direction:column}
   .view{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -45,17 +63,17 @@
   /* buttons & fields */
   button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 12px;cursor:pointer;font:inherit}
   button:hover{border-color:var(--accent)}
-  button.ok{border-color:var(--done);color:var(--done);background:#f3f9ee}
-  button.no{border-color:var(--danger);color:var(--danger);background:#fdf3f2}
-  button.pri{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-  button.pri:hover{background:#86198f}
+  button.ok{border-color:var(--done);color:var(--done);background:var(--ok-bg)}
+  button.no{border-color:var(--danger);color:var(--danger);background:var(--no-bg)}
+  button.pri{background:var(--accent);border-color:var(--accent);color:var(--on-pri);font-weight:600}
+  button.pri:hover{background:var(--pri-hover)}
   button:disabled{opacity:.45;cursor:not-allowed}
   .req{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
   label{display:block;margin:10px 0 4px;color:var(--dim)}
-  input,textarea,select{width:100%;background:#fff;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px;font:inherit}
+  input,textarea,select{width:100%;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px;font:inherit}
   textarea{height:90px;resize:vertical}
   dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:20px;width:440px;box-shadow:var(--shadow)}
-  dialog::backdrop{background:#2b241766}
+  dialog::backdrop{background:var(--backdrop)}
   .hint{color:var(--dim);font-size:12px;margin-top:6px}
   .toast{position:fixed;bottom:16px;right:16px;background:var(--panel);border:1px solid var(--line);padding:9px 14px;border-radius:10px;z-index:30;max-width:380px;box-shadow:var(--shadow)}
   .toast.err{border-color:var(--danger);color:var(--danger)}
@@ -84,34 +102,34 @@
   .tabs button.on{border-bottom-color:var(--accent);color:var(--text);font-weight:600}
   #pb{flex:1;overflow:auto;padding:12px}
   .b{max-width:92%;padding:8px 11px;border-radius:12px;margin:8px 0;white-space:pre-wrap;word-break:break-word}
-  .b.user{margin-left:auto;background:var(--t-accent);color:#3b0764}.b.ag{background:#efe7d4}
+  .b.user{margin-left:auto;background:var(--t-accent);color:var(--user-text)}.b.ag{background:var(--bubble)}
   .tl{font:11px monospace;color:var(--dim);padding:2px 0 2px 8px;border-left:2px solid var(--line);margin:4px 0;word-break:break-all}
-  .ask{border:1px solid var(--ring-wait);background:#fffbef;border-radius:10px;padding:9px;margin:8px 0}
+  .ask{border:1px solid var(--ring-wait);background:var(--ask-bg);border-radius:10px;padding:9px;margin:8px 0}
   .ask code{display:block;background:var(--code);padding:6px;margin:6px 0;border-radius:6px;word-break:break-all;white-space:pre-wrap;font-size:12px}
   .res.allowed{color:var(--done)}.res.denied{color:var(--danger)}
   .note{text-align:center;color:var(--dim);font-size:12px;margin:8px 0}
   .think{color:var(--dim);font-style:italic;margin:6px 0}
   #composer{border-top:1px solid var(--line);padding:10px;display:flex;gap:8px;align-items:flex-end}
   #composer textarea{height:44px;resize:none;max-height:140px}
-  .file{border:1px solid var(--line);border-radius:8px;margin-bottom:6px;overflow:hidden;background:#fff}
+  .file{border:1px solid var(--line);border-radius:8px;margin-bottom:6px;overflow:hidden;background:var(--card)}
   .fh{display:flex;gap:8px;align-items:center;padding:6px 8px;cursor:pointer}
   .fh:hover{background:var(--hover)}
   .st{width:18px;height:18px;border-radius:4px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff;flex:none}
   .st-A{background:var(--done)}.st-M{background:var(--ring-wait)}.st-D{background:var(--danger)}
   .fp{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fp i{color:var(--dim);font-style:normal}
   .pa{color:var(--done)}.pd{color:var(--danger)}
-  .diff{font:11px/1.5 monospace;background:#fffdf8;overflow:auto;max-height:340px;border-top:1px solid var(--line)}
+  .diff{font:11px/1.5 monospace;background:var(--diff-bg);overflow:auto;max-height:340px;border-top:1px solid var(--line)}
   .dl{white-space:pre;padding:0 8px}.dl.add{background:#15803d1f}.dl.del{background:#b91c1c1c}.dl.hunk{color:var(--accent);background:#a21caf14}
   #pf{border-top:1px solid var(--line);padding:10px;display:flex;gap:10px;align-items:center}
   #pf:empty{display:none}
   .sum{color:var(--dim);margin-bottom:10px}.warn{color:var(--wait);flex:1}.okc{color:var(--done);flex:1}
   .csec{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.08em;margin:14px 0 6px}
   .cm{display:flex;gap:8px;padding:3px 0;font-size:12px}.cm code{color:var(--dim)}
-  .plan{border:1px solid #d99be6;border-radius:12px;padding:10px;margin:8px 0;background:#fbf1fc}
+  .plan{border:1px solid var(--plan-line);border-radius:12px;padding:10px;margin:8px 0;background:var(--plan-bg)}
   .pt{border-top:1px solid var(--line);padding:8px 0}.plan>.pth+.pm+.pt,.plan>.pth+.pt{border-top:0}
   .pth{display:flex;gap:8px;align-items:center}.pth b{flex:1;min-width:0}
   .pm{color:var(--dim);font-size:12px;margin:3px 0;word-break:break-word}.pm code,.plan code{font:11px monospace}
-  .pill{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:1px 9px;color:var(--dim);white-space:nowrap;background:#fff}
+  .pill{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:1px 9px;color:var(--dim);white-space:nowrap;background:var(--card)}
   .p-running{color:var(--run);border-color:var(--run)}.p-waiting{color:var(--wait);border-color:var(--ring-wait)}
   .p-done,.p-merged{color:var(--done);border-color:var(--done)}.p-stopped{color:var(--danger);border-color:var(--danger)}
   .team{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px 10px}.team .chip{cursor:pointer}.team .chip:hover{border-color:var(--accent)}
@@ -122,13 +140,13 @@
   .col{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
   .col h4{margin:2px 4px 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;display:flex;justify-content:space-between}
   .col.c-planned h4{color:var(--dim)}.col.c-working h4{color:var(--run)}.col.c-needs h4{color:var(--wait)}.col.c-merged h4{color:var(--done)}
-  .col.c-needs{border-color:var(--ring-wait)}.col.c-working{border-color:#9db4ee}.col.c-merged{border-color:#9ccf9c}
-  .card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;cursor:pointer}
+  .col.c-needs{border-color:var(--ring-wait)}.col.c-working{border-color:var(--line-working)}.col.c-merged{border-color:var(--line-merged)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;cursor:pointer}
   .card:hover{border-color:var(--accent)}
   .card .ct{display:flex;gap:8px;align-items:center}.card .ct b{flex:1;min-width:0;font-family:var(--serif)}
   .card .cs{color:var(--dim);font-size:12px;margin:4px 0;word-break:break-word}
   .bfoot{margin:0 18px 16px;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;align-items:center;gap:12px}
-  .bar-run{height:5px;border-radius:3px;background:#e7dcc3;overflow:hidden;margin-top:6px}
+  .bar-run{height:5px;border-radius:3px;background:var(--track);overflow:hidden;margin-top:6px}
   .bar-run i{display:block;height:100%;width:40%;background:var(--run);border-radius:3px;animation:slide 1.8s ease-in-out infinite}
   #legend{position:fixed;top:60px;right:16px;width:440px;max-width:calc(100vw - 32px);max-height:calc(100vh - 80px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:25;padding:14px 18px 16px}
   #legend .lh{display:flex;align-items:center;justify-content:space-between}
@@ -142,42 +160,42 @@
   /* all agents (every project side by side) */
   #vAll{overflow:auto}
   .inbox{margin:14px 18px 0;padding:12px 14px;background:var(--t-wait);border:1px solid var(--ring-wait);border-radius:12px}
-  .inbox h3{font:600 16px var(--serif);margin:0 0 6px;color:#7c3a06}
-  .inbox .irow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid #e9c98a}
+  .inbox h3{font:600 16px var(--serif);margin:0 0 6px;color:var(--on-need)}
+  .inbox .irow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--inbox-line)}
   .inbox .irow:first-of-type{border-top:0}
-  .inbox .irow code{font:12px monospace;background:#fff7e0;border-radius:6px;padding:1px 6px;word-break:break-all}
+  .inbox .irow code{font:12px monospace;background:var(--inbox-code);border-radius:6px;padding:1px 6px;word-break:break-all}
   .inbox .iwho{font-weight:600}
-  .inbox.clear{background:var(--t-done);border-color:#9ccf9c}.inbox.clear h3{color:var(--done)}
+  .inbox.clear{background:var(--t-done);border-color:var(--line-merged)}.inbox.clear h3{color:var(--done)}
   .acols{display:flex;gap:14px;padding:14px 18px 18px;align-items:flex-start;overflow-x:auto}
   .acol{flex:0 0 320px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
   .acol.attn{border-color:var(--ring-wait)}
   .acol .ah{display:flex;gap:8px;align-items:center}.acol .ah b{font:600 18px var(--serif);flex:1;min-width:0}
   .acol .apath{font:11px monospace;color:var(--dim);word-break:break-all;margin-top:-4px}
-  .arow,.acard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:9px 10px;cursor:pointer}
+  .arow,.acard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:9px 10px;cursor:pointer}
   .arow:hover,.acard:hover{border-color:var(--accent)}
   .arow{display:flex;gap:8px;align-items:center}.arow b{font-family:var(--serif)}
   .acard .ct{display:flex;gap:8px;align-items:center}.acard .ct b{flex:1;min-width:0;font-family:var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .acard .cs{color:var(--dim);font-size:12px;margin:4px 0;word-break:break-word}
   .pn2{font-size:11px;background:#d97706;color:#fff;border-radius:999px;padding:0 8px;font-weight:700}
   /* second opinion (review) */
-  .rv{border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px;margin:0 0 12px}
-  .rv.rv-ok{border-color:#9ccf9c}
+  .rv{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px;margin:0 0 12px}
+  .rv.rv-ok{border-color:var(--line-merged)}
   .rsel{width:auto;padding:4px 8px}
   .rc{border-top:1px solid var(--line);padding:7px 0;font-size:13px}.rc.rcd{opacity:.55}
   .rc code{font:11px monospace;color:var(--dim)}
   .rx{border:0;background:none;color:var(--dim);padding:0 4px;font-size:12px;text-decoration:underline}
   .sev{font-size:11px;border-radius:999px;padding:0 8px;border:1px solid var(--line);margin-right:6px;font-weight:600}
   .sev.sv-issue{color:var(--danger);border-color:var(--danger)}.sev.sv-suggestion{color:var(--wait);border-color:var(--ring-wait)}.sev.sv-nit{color:var(--dim)}
-  .dc{white-space:normal;margin:2px 8px 6px 44px;padding:5px 9px;border-radius:8px;font:12px "Segoe UI",system-ui,sans-serif;background:#fff;border:1px solid var(--line)}
-  .dc-issue{border-color:var(--danger);background:#fdf3f2}.dc-suggestion{border-color:var(--ring-wait);background:#fffbef}
+  .dc{white-space:normal;margin:2px 8px 6px 44px;padding:5px 9px;border-radius:8px;font:12px "Segoe UI",system-ui,sans-serif;background:var(--card);border:1px solid var(--line)}
+  .dc-issue{border-color:var(--danger);background:var(--no-bg)}.dc-suggestion{border-color:var(--ring-wait);background:var(--ask-bg)}
   /* projects */
   #projbar{display:flex;gap:6px;align-items:center;overflow-x:auto;max-width:56vw}
   .pj{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:4px 13px;background:var(--bg);color:var(--text);white-space:nowrap;font-weight:500}
-  .pj.on{background:var(--t-accent);border-color:var(--accent);color:#6b1478}
+  .pj.on{background:var(--t-accent);border-color:var(--accent);color:var(--on-chip)}
   .pj.off{color:var(--dim)}
   .pj.add{padding:4px 11px;font-weight:700;color:var(--accent)}
   .pj i{font-style:normal;font-size:11px;border-radius:999px;padding:0 7px;line-height:17px}
-  .pj .pn{background:#d97706;color:#fff;font-weight:700}.pj .pz{background:#e7dcc3;color:var(--dim)}
+  .pj .pn{background:#d97706;color:#fff;font-weight:700}.pj .pz{background:var(--track);color:var(--dim)}
   #vOverview{overflow:auto}
   .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;padding:16px 18px}
   .pcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:6px;cursor:pointer}
@@ -186,7 +204,7 @@
   .pcard .path{font:11px monospace;word-break:break-all}
   .pcard .cs{color:var(--dim);font-size:12px}
   .pstats{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;margin-top:4px}
-  .pneed{background:var(--t-wait);border:1px solid var(--ring-wait);color:#7c3a06;border-radius:8px;padding:4px 9px;font-weight:600;font-size:13px}
+  .pneed{background:var(--t-wait);border:1px solid var(--ring-wait);color:var(--on-need);border-radius:8px;padding:4px 9px;font-weight:600;font-size:13px}
   .pcard.addcard{border-style:dashed;align-items:center;justify-content:center;min-height:150px;text-align:center;color:var(--accent)}
   .pcard.addcard b{font:600 17px var(--serif)}
   @keyframes slide{0%{margin-left:-40%}100%{margin-left:100%}}
@@ -196,7 +214,7 @@
   @media (max-width:980px){
     /* the PM / agent panel becomes a drawer over the page, with a dim backdrop you can tap to close */
     #panel{position:fixed;top:0;right:0;bottom:0;height:auto;z-index:15;width:min(440px,94vw);box-shadow:var(--shadow)}
-    #panel:not([hidden])~#scrim{display:block;position:fixed;inset:0;background:#2b24174d;z-index:14}
+    #panel:not([hidden])~#scrim{display:block;position:fixed;inset:0;background:var(--scrim);z-index:14}
     #projbar{max-width:44vw}
     .toast{left:12px;right:12px;max-width:none}
   }
@@ -236,6 +254,7 @@
   <button class="chip need" id="needChip" hidden></button>
   <span class="sp"></span>
   <button id="legendBtn" title="What do the symbols mean?">Legend</button>
+  <button id="themeBtn" title="Switch the theme">Dark</button>
   <button class="pri" id="newBtn">+ New agent</button>
   <span class="conn off" id="conn">connecting…</span>
 </header>
@@ -310,11 +329,17 @@
 </dialog>
 
 <script>
-const LANE_COLOR=['#7a6f5a','#1d4ed8','#be185d','#15803d','#b45309','#7e22ce','#c2410c'];
-const INK='#2b2417',DIM='#7a6f5a',PAPER='#f5efe3',CARD='#fffaf0',RING='#d6c9ab';
+// Colors used by the SVG drawings (the CSS ones live in the theme variables). Switched by setThemeVars().
+const THEMES={
+  light:{lanes:['#7a6f5a','#1d4ed8','#be185d','#15803d','#b45309','#7e22ce','#c2410c'],INK:'#2b2417',DIM:'#7a6f5a',PAPER:'#f5efe3',CARD:'#fffaf0',RING:'#d6c9ab',pm:'#a21caf',
+    stat:{running:'#1d4ed8',waiting:'#d97706',done:'#15803d',idle:'#9a8f78'},label:{running:'#1d4ed8',waiting:'#b45309',done:'#15803d',idle:'#7a6f5a'}},
+  dark:{lanes:['#9a95c9','#60a5fa','#f472b6','#4ade80','#fbbf24','#c084fc','#fb923c'],INK:'#ece9ff',DIM:'#9a95c9',PAPER:'#14122b',CARD:'#1d1a3a',RING:'#3d3870',pm:'#d946ef',
+    stat:{running:'#60a5fa',waiting:'#f59e0b',done:'#4ade80',idle:'#7c78a8'},label:{running:'#60a5fa',waiting:'#fbbf24',done:'#4ade80',idle:'#9a95c9'}}};
+let LANE_COLOR,INK,DIM,PAPER,CARD,RING,STAT_COL,STAT_LABEL;
 const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c:'#0d9488',l:'D'},pm:{c:'#a21caf',l:'PM'}};
+function setThemeVars(t){const T=THEMES[t==='dark'?'dark':'light'];LANE_COLOR=T.lanes;INK=T.INK;DIM=T.DIM;PAPER=T.PAPER;CARD=T.CARD;RING=T.RING;STAT_COL=T.stat;STAT_LABEL=T.label;HARNESS.pm.c=T.pm}
+setThemeVars(document.documentElement.getAttribute('data-theme'));
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
-const STAT_COL={running:'#1d4ed8',waiting:'#d97706',done:'#15803d',idle:'#9a8f78'};
 const STAT_TXT_SHORT={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
 let S=null, ws;            // S = the state of the CURRENT project (everything below works on S)
 let PROJ={}, CUR=null;     // all projects (id -> {id,name,path,status,error,state}) and the one being viewed
@@ -474,10 +499,10 @@ function renderOrbit(){
   sats.forEach(s=>el('line',{x1:cx,y1:cy,x2:s.x,y2:s.y,stroke:RING,'stroke-width':1,'stroke-dasharray':'2 5'},svg));
   const need=needCount(),pmRun=S.pm?.status==='running';
   const core=el('g',{style:'cursor:pointer'},svg);
-  const h1=el('circle',{cx,cy,r:r0+10,fill:'#a21caf','fill-opacity':.08},core);
-  const h2=el('circle',{cx,cy,r:r0+1,fill:'#a21caf','fill-opacity':.15},core);
+  const h1=el('circle',{cx,cy,r:r0+10,fill:HARNESS.pm.c,'fill-opacity':.08},core);
+  const h2=el('circle',{cx,cy,r:r0+1,fill:HARNESS.pm.c,'fill-opacity':.15},core);
   if(pmRun||need){[h1,h2].forEach((h,i)=>{el('animate',{attributeName:'r',values:i?`${r0+1};${r0+7};${r0+1}`:`${r0+10};${r0+18};${r0+10}`,dur:'2.2s',repeatCount:'indefinite'},h)})}
-  el('circle',{cx,cy,r:r0-12,fill:'#a21caf'},core);
+  el('circle',{cx,cy,r:r0-12,fill:HARNESS.pm.c},core);
   el('text',{x:cx,y:cy+5,'text-anchor':'middle',fill:'#fff','font-weight':700,'font-size':16,'font-family':'Georgia,serif'},core).textContent='PM';
   el('text',{x:cx,y:cy+r0+30,'text-anchor':'middle',fill:DIM,'font-size':12},core).textContent=pmRun?'PM is thinking…':'Talk to the PM';
   if(need){el('circle',{cx:cx+24,cy:cy-24,r:10,fill:'#d97706',stroke:PAPER,'stroke-width':2},core);
@@ -494,7 +519,7 @@ function renderOrbit(){
     if(st==='done'){el('circle',{cx:x+17,cy:y-17,r:8,fill:'#15803d',stroke:PAPER,'stroke-width':2},g);
       el('polyline',{points:`${x+13},${y-17} ${x+16},${y-14} ${x+21},${y-20}`.replace(/\}/g,''),fill:'none',stroke:'#fff','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'},g)}
     el('text',{x,y:y+46,'text-anchor':'middle',fill:INK,'font-size':13,'font-weight':600},g).textContent=w.br.length>22?w.br.slice(0,21)+'…':w.br;
-    el('text',{x,y:y+62,'text-anchor':'middle',fill:STAT_COL[st]==='#d97706'?'#b45309':STAT_COL[st],'font-size':12},g).textContent=STAT_TXT_SHORT[st]+reviewTag(a);
+    el('text',{x,y:y+62,'text-anchor':'middle',fill:STAT_LABEL[st],'font-size':12},g).textContent=STAT_TXT_SHORT[st]+reviewTag(a);
     el('title',{},g).textContent=`${w.br}\n${a.task||''}`;
     g.onclick=e=>{e.stopPropagation();openPanel(w.br)};
     g.oncontextmenu=e=>openBranchMenu(e,w.br)});
@@ -542,7 +567,7 @@ function renderHistory(){
   const H=TOP+S.commits.length*ROW+30,W=Math.max(700,X(S.lanes.length)+620);
   svg.setAttribute('width',W);svg.setAttribute('height',H);
   $('#chips').innerHTML=S.lanes.map(b=>`<span class="chip"><i style="background:${colOf(b)}"></i>${esc(b)}</span>`).join('');
-  S.lanes.forEach((b,l)=>el('line',{x1:X(l),x2:X(l),y1:TOP-10,y2:H-20,stroke:'#2b24170f','stroke-width':2},svg));
+  S.lanes.forEach((b,l)=>el('line',{x1:X(l),x2:X(l),y1:TOP-10,y2:H-20,stroke:INK+'0f','stroke-width':2},svg));
   const pos={};S.commits.forEach((c,i)=>pos[c.id]={x:X(laneOf(c.br)),y:TOP+i*ROW+10});
   S.commits.forEach(c=>c.p.forEach(pid=>{const a=pos[c.id],b=pos[pid];if(!b)return;
     const d=a.x===b.x?`M${a.x} ${a.y}V${b.y}`:`M${a.x} ${a.y}C${a.x} ${a.y+ROW*.8} ${b.x} ${b.y-ROW*.8} ${b.x} ${b.y}`;
@@ -733,7 +758,7 @@ function changesHtml(){
   if(d.uncommitted)h+=`<div class="ask" style="border-color:var(--line)">${d.uncommitted} change${d.uncommitted>1?'s':''} not committed yet — they are not in the diff below.</div>`;
   const ag=agentOf(PANEL),rcs=ag?.review?.status==='done'?ag.review.comments:[];
   if(d.conflicts?.length){const busy=ag&&(ag.status==='running'||ag.status==='waiting');
-    h+=`<div class="ask" style="border-color:var(--danger);background:#fdf3f2"><b>Would conflict with ${esc(S.main)}</b> in <code>${d.conflicts.map(esc).join(', ')}</code>. Other work merged since this branch started changed the same lines, so merging now would fail.<div class="req"><button class="ok" data-fix="1" ${busy?'disabled':''}>Ask ${esc(agentLabel(ag?.h))} to fix it</button></div></div>`}
+    h+=`<div class="ask" style="border-color:var(--danger);background:var(--no-bg)"><b>Would conflict with ${esc(S.main)}</b> in <code>${d.conflicts.map(esc).join(', ')}</code>. Other work merged since this branch started changed the same lines, so merging now would fail.<div class="req"><button class="ok" data-fix="1" ${busy?'disabled':''}>Ask ${esc(agentLabel(ag?.h))} to fix it</button></div></div>`}
   if(ag&&PANEL!==PM)h+=reviewHtml(ag,d);
   h+=d.files.length?d.files.map(f=>{const key=PANEL+'|'+f.file,open=EXP.has(key),i=f.file.lastIndexOf('/');
     return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file],f.file,rcs):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
@@ -837,6 +862,15 @@ function showLegend(on){const L=$('#legend');L.hidden=!on;if(on){L.innerHTML=leg
 $('#legendBtn').onclick=e=>{e.stopPropagation();showLegend($('#legend').hidden)};
 addEventListener('click',e=>{if(!$('#legend').hidden&&!e.target.closest('#legend'))showLegend(false)});
 
+// ---------- theme: Warm paper (light) and Twilight (dark) ----------
+function applyTheme(t,save){
+  document.documentElement.setAttribute('data-theme',t);setThemeVars(t);
+  if(save){try{localStorage.setItem('ag-theme',t)}catch{}}
+  const b=$('#themeBtn');b.textContent=t==='dark'?'Light':'Dark';b.title=t==='dark'?'Switch to the light theme':'Switch to the dark theme';
+  if(S||Object.keys(PROJ).length)render()}
+$('#themeBtn').onclick=()=>applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark',true);
+try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',e=>{let saved=null;try{saved=localStorage.getItem('ag-theme')}catch{}if(!saved)applyTheme(e.matches?'dark':'light',false)})}catch{}
+applyTheme(document.documentElement.getAttribute('data-theme'),false);
 $('#scrim').onclick=()=>{if(PANEL)closePanel()};
 $('#newBtn').onclick=()=>openNewAgent(null);
 $('#cancel').onclick=()=>$('#dlg').close();

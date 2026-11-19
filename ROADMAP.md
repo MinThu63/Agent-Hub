@@ -28,9 +28,11 @@
 - Small-window layout: the PM/agent panel becomes a drawer with a backdrop below 980px; below 760px the left menu
   becomes a bottom tab bar, project buttons get their own row, and Board / All agents columns swipe sideways.
 
+- Light/dark theme: Warm paper (light) and Twilight (dark), a toggle in the top bar, the choice is remembered,
+  and until you choose it follows the system setting. All colors are theme variables.
+
 ## Next (not built yet)
 1. **Subagents** — an agent can spawn helper agents, shown as small dots under the parent.
-2. **Light/dark toggle** (e.g. a dark Twilight theme next to Warm paper).
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.
@@ -39,4 +41,4 @@
 ## Smaller ideas
 - Agent-type filter and colour mode (by agent / by branch) in the top bar
 - Click-to-focus a branch (dim the rest); status chips that jump to the next waiting agent
-- Light theme; text search across commits
+- Text search across commits

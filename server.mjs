@@ -63,7 +63,7 @@ async function readState() {
   return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS() };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
-  prompt: a.prompt, log: a.log.slice(-300) });
+  prompt: a.prompt, log: a.log.slice(-300), review: a.review || null });
 // kinds: user | text | tool | ask | note
 let LOGSEQ = 0;
 const addLog = (a, text, kind = 'note') => {
@@ -106,8 +106,11 @@ async function branchInfo(branch) {
   const uncommitted = hasWt ? lines(await git(['status', '--porcelain'], dir).catch(() => '')).length : 0;
   const working = !!a && (a.status === 'running' || a.status === 'waiting');
   let reason = '';
+  const openIssues = a?.review?.status === 'done' ? a.review.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
   if (working) reason = `${a.name} is still working`;
+  else if (a?.review?.status === 'running') reason = `${a.review.reviewer} is still reviewing`;
   else if (uncommitted) reason = `${uncommitted} uncommitted change${uncommitted > 1 ? 's' : ''} in the worktree`;
+  else if (openIssues) reason = `${openIssues} review issue${openIssues > 1 ? 's' : ''} still open — send ${openIssues > 1 ? 'them' : 'it'} to the author or dismiss`;
   else if (!ahead) reason = 'No new commits to merge';
   return { isMain, ahead, behind, agent: a, dir, hasWt, uncommitted, working, reason };
 }
@@ -167,7 +170,7 @@ async function changesFor(branch) {
   const truncated = patch.length > 400000; if (truncated) patch = patch.slice(0, 400000);
   const commits = lines(await git(['log', '--format=%h%x1f%s%x1f%ar', `${base}..${branch}`])).map(l => { const [id, msg, when] = l.split('\x1f'); return { id, msg, when }; });
   const { ahead, behind, uncommitted, reason } = await branchInfo(branch);
-  return { branch, ahead, behind, files, patch, truncated, commits, uncommitted, gate: { ok: !reason, reason } };
+  return { branch, tip, ahead, behind, files, patch, truncated, commits, uncommitted, gate: { ok: !reason, reason } };
 }
 
 // ---------- broadcast ----------
@@ -347,6 +350,141 @@ function sendToAgent(branch, raw) {
   a.status = 'running'; a.task = 'Thinking…'; a.push(text);
 }
 
+// ---------- reviewer: a read-only second opinion on a finished branch ----------
+// A different agent (ideally a different model) reads the diff and leaves comments. It can only read:
+// Claude/DeepSeek get Read/Glob/Grep, Gemini runs in plan mode and every permission request is refused.
+const defaultReviewer = author => { const w = WORKERS(); return w.find(k => k !== author) || w[0]; };
+
+// Number the new-file lines ("L12: ...") so the reviewer can point at exact lines.
+function annotatePatch(patch) {
+  let n = 0, inHunk = false;
+  return patch.split('\n').map(l => {
+    if (l.startsWith('diff --git')) { inHunk = false; return l; }
+    const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
+    if (h) { inHunk = true; n = +h[1]; return l; }
+    if (!inHunk || l.startsWith('-') || l.startsWith('\\')) return l;
+    return `L${n++}: ${l}`;
+  }).join('\n');
+}
+function reviewPrompt(a, ch) {
+  return `Review this change made by a coding agent in a git worktree (your current folder). The branch is "${a.branch}".
+
+The task the agent was given:
+"""
+${(a.prompt || '').slice(0, 1500)}
+"""
+Changed files: ${ch.files.map(f => f.file).join(', ') || '(none)'}
+
+The diff against ${MAIN}. In it, "L12:" means line 12 of the NEW version of that file; use those numbers:
+${annotatePatch(ch.patch).slice(0, 120000)}
+
+You may read other files in this folder for context. You cannot change anything. Judge: does it do what the task asked? Is it correct? Any bugs, unsafe or surprising behavior, missed edge cases, or unrelated or leftover changes? Be concrete and brief; skip style nitpicks unless they matter.
+
+Reply with 2-3 plain sentences for a non-technical boss, then ONE fenced block with language "review":
+\`\`\`review
+{"verdict":"approve","summary":"one or two sentences","comments":[{"file":"path/in/diff","line":12,"severity":"issue","text":"what is wrong and what to do"}]}
+\`\`\`
+verdict is "approve" or "changes". severity is "issue" (must fix before merging; use sparingly), "suggestion", or "nit". "line" may be omitted for a general comment. If it is good, approve with few or no comments.`;
+}
+async function claudeReadOnly(dir, prompt, deepseek, ctl) {
+  let text = '';
+  const q = query({ prompt, options: {
+    cwd: dir, tools: PM_TOOLS, abortController: ctl, permissionMode: 'default',
+    systemPrompt: 'You are a careful, concise code reviewer. You can only read files; you cannot modify anything.',
+    ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), ...(deepseek ? { env: deepseekEnv() } : {}),
+    canUseTool: async (tool, input) => PM_TOOLS.includes(tool) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Reviewers are read-only.' },
+  } });
+  for await (const m of q) {
+    if (m.type === 'assistant') { for (const c of m.message?.content || []) { if (c.type === 'text') text += c.text + '\n'; } }
+    else if (m.type === 'result') { if (m.is_error) throw new Error(m.result || 'Reviewer error'); break; }
+  }
+  return text;
+}
+async function geminiReadOnly(dir, prompt, ctl) {
+  const p = spawn(`gemini --acp --skip-trust -m ${GEMINI_MODEL}`, { cwd: dir, shell: true, env: process.env, windowsHide: true });
+  const kill = () => { try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], () => {}); } catch {} p.kill(); };
+  ctl.signal.addEventListener('abort', kill);
+  let stderr = '', text = '', nextId = 0; const waiting = new Map();
+  p.stderr.on('data', d => { stderr = (stderr + d).slice(-400); });
+  const out = m => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+  const call = (method, params) => new Promise((resolve, reject) => { const id = ++nextId; waiting.set(id, { resolve, reject }); out({ id, method, params }); });
+  const exited = new Promise((_, reject) => p.on('exit', code => {
+    for (const w of waiting.values()) w.reject(new Error(ctl.signal.aborted ? 'Stopped' : `Gemini exited (${code}) ${stderr.trim().slice(-160)}`));
+    reject(new Error('exited')); }));
+  exited.catch(() => {});
+  readline.createInterface({ input: p.stdout }).on('line', line => {
+    let m; try { m = JSON.parse(line); } catch { return; }
+    if (m.method === undefined && m.id && waiting.has(m.id)) { const w = waiting.get(m.id); waiting.delete(m.id); return m.error ? w.reject(new Error(m.error.message || 'Gemini error')) : w.resolve(m.result); }
+    if (m.method === 'session/request_permission') { // reviewers are read-only: always refuse
+      const rej = (m.params.options || []).find(o => o.kind === 'reject_once');
+      return out({ id: m.id, result: { outcome: rej ? { outcome: 'selected', optionId: rej.optionId } : { outcome: 'cancelled' } } });
+    }
+    if (m.method === 'session/update') { const u = m.params.update || {}; if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') text += u.content.text; }
+    else if (m.id !== undefined && m.method) out({ id: m.id, error: { code: -32601, message: 'Not supported' } });
+  });
+  try {
+    await Promise.race([call('initialize', { protocolVersion: 1, clientCapabilities: {} }), exited]);
+    await Promise.race([call('authenticate', { methodId: 'gemini-api-key' }), exited]);
+    const ns = await Promise.race([call('session/new', { cwd: dir, mcpServers: [] }), exited]);
+    await call('session/set_mode', { sessionId: ns.sessionId, modeId: 'plan' }).catch(() => {}); // plan = read-only
+    text = '';
+    await Promise.race([call('session/prompt', { sessionId: ns.sessionId, prompt: [{ type: 'text', text: prompt }] }), exited]);
+  } finally { ctl.signal.removeEventListener('abort', kill); kill(); }
+  return text;
+}
+function parseReview(text, files) {
+  const m = text.match(/```review[ \t]*\r?\n([\s\S]*?)```/);
+  if (!m) return null;
+  let d; try { d = JSON.parse(m[1]); } catch { return null; }
+  const known = new Set(files);
+  const comments = (Array.isArray(d.comments) ? d.comments : []).slice(0, 20).map((c, i) => {
+    const text = String(c?.text || '').trim().slice(0, 600); if (!text) return null;
+    const file = known.has(String(c.file || '')) ? String(c.file) : '';
+    return { id: i + 1, file, line: file && Number.isInteger(c.line) && c.line > 0 ? c.line : null,
+      sev: ['issue', 'suggestion', 'nit'].includes(c.severity) ? c.severity : 'suggestion', text, status: 'open' };
+  }).filter(Boolean);
+  const intro = text.slice(0, m.index).replace(/\s+/g, ' ').trim();
+  return { verdict: d.verdict === 'approve' ? 'approve' : 'changes', summary: String(d.summary || intro).slice(0, 600), comments };
+}
+async function startReview(branch, reviewer) {
+  const a = agents.get(branch);
+  if (!a) throw new Error('No agent on that branch');
+  if (a.status === 'running' || a.status === 'waiting') throw new Error(`${a.name} is still working — ask for a review after it finishes`);
+  if (a.review?.status === 'running') throw new Error('A review is already running for this branch');
+  const kind = WORKERS().includes(reviewer) ? reviewer : defaultReviewer(a.h);
+  const ch = await changesFor(branch);
+  if (!ch.ahead) throw new Error('Nothing to review yet — this branch has no commits');
+  const rv = a.review = { status: 'running', reviewer: kind, startedAt: Date.now(), tip: ch.tip, verdict: '', summary: '', comments: [], error: '' };
+  const ctl = a.reviewCtl = new AbortController(), timeout = setTimeout(() => ctl.abort(), 4 * 60 * 1000);
+  broadcast();
+  (async () => {
+    try {
+      const prompt = reviewPrompt(a, ch);
+      const text = kind === 'gemini' ? await geminiReadOnly(a.dir, prompt, ctl) : await claudeReadOnly(a.dir, prompt, kind === 'deepseek', ctl);
+      const parsed = parseReview(text, ch.files.map(f => f.file));
+      if (parsed) Object.assign(rv, parsed, { status: 'done' });
+      else { rv.status = 'error'; rv.error = "The reviewer didn't return a readable review."; rv.summary = text.replace(/\s+/g, ' ').trim().slice(0, 300); }
+    } catch (e) { rv.status = 'error'; rv.error = ctl.signal.aborted ? 'The review took too long and was stopped.' : String(e.message).slice(0, 200); }
+    finally {
+      clearTimeout(timeout); broadcast();
+      if (rv.status === 'done') pmEvent(a, `was reviewed by ${rv.reviewer}`, `${rv.verdict === 'approve' ? 'approved' : 'changes suggested'}; ${rv.comments.filter(c => c.sev === 'issue').length} issue(s) of ${rv.comments.length} comment(s). ${rv.summary.slice(0, 160)}`);
+      else pmEvent(a, `review by ${rv.reviewer} failed`, rv.error);
+    }
+  })();
+}
+// Send open comments to the author agent (as its next instruction) or dismiss them.
+function reviewComments(branch, op, ids) {
+  const a = agents.get(branch), rv = a?.review;
+  if (!rv || rv.status !== 'done') throw new Error('There is no finished review for this branch');
+  const sel = rv.comments.filter(c => c.status === 'open' && (ids === 'all' || [].concat(ids).includes(c.id)));
+  if (!sel.length) throw new Error(`No open comments to ${op}`);
+  if (op === 'send') {
+    sendToAgent(branch, `A reviewer (${rv.reviewer}) checked your work and left comments. Please address each one that makes sense, then reply with a short summary of what you changed or why you didn't:\n` +
+      sel.map(c => `- [${c.sev}] ${c.file ? c.file + (c.line ? ':' + c.line : '') + ' — ' : ''}${c.text}`).join('\n'));
+    sel.forEach(c => { c.status = 'sent'; });
+  } else sel.forEach(c => { c.status = 'dismissed'; });
+}
+
 // ---------- PM (project manager) ----------
 // The boss talks only to the PM. The PM is read-only: it plans and *proposes*; nothing it proposes runs
 // until the boss approves it in the UI (plans start worker agents, actions merge/tell/stop).
@@ -365,9 +503,10 @@ The boss approves it in the UI. Never say work has started until the status show
 4. Every boss message and system event comes with an auto-generated <status> block listing the worker agents. Use only it for progress; never invent status. Report plainly: who is working, who needs the boss, who finished and which files changed.
 5. To propose actions, emit ONE fenced block with language "actions":
 \`\`\`actions
-{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."}]}
+{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"review","branch":"feat/x","agent":"gemini","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."}]}
 \`\`\`
 Only propose merging a branch whose status is finished. The boss approves in the UI. Merge dependencies first.
+A "review" action asks a different worker (pick a different one than the author, in "agent") to read a finished branch and leave comments; the status block shows each branch's review ("review: none / running / approved / N issue(s) open"). For anything non-trivial, propose a review before proposing the merge, and do not propose merging a branch that has open review issues until they are sent back to the author or dismissed.
 6. Keep replies short and plain, no jargon. You are the boss's only point of contact: summarise, recommend, and ask for decisions.`;
 
 let pm = null;
@@ -397,7 +536,9 @@ async function statusText() {
       files = lines(await git(['diff', '--name-only', await git(['merge-base', MAIN, b]), b])).slice(0, 8);
     } catch {}
     const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''}` }[a.status];
-    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; doing: ${(a.task || '').slice(0, 100)}`);
+    const rv = a.review, issues = rv?.status === 'done' ? rv.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
+    const review = !rv ? 'none' : rv.status === 'running' ? `running (${rv.reviewer})` : rv.status === 'error' ? 'failed' : rv.verdict === 'approve' && !issues ? `approved by ${rv.reviewer}` : `${issues} issue(s) open, reviewed by ${rv.reviewer}`;
+    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; doing: ${(a.task || '').slice(0, 100)}`);
   }
   return out.length ? out.join('\n') : '(no worker agents yet)';
 }
@@ -442,9 +583,9 @@ function normalizePlan(d) {
 function normalizeActions(d) {
   const items = [];
   for (const x of (Array.isArray(d?.actions) ? d.actions : []).slice(0, 10)) {
-    const act = ['merge', 'tell', 'stop'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
+    const act = ['merge', 'tell', 'stop', 'review'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
     if (!act || !BRANCH_RE.test(branch) || (act === 'tell' && !String(x.text || '').trim())) continue;
-    items.push({ do: act, branch, text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' });
+    items.push({ do: act, branch, agent: WORKERS().includes(x.agent) ? x.agent : '', text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' });
   }
   return items.length ? { type: 'actions', items } : null;
 }
@@ -507,6 +648,9 @@ async function action(msg) {
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
     case 'send': return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
     case 'stop': (branch === '@pm' ? pm : agents.get(branch))?.ctl.abort(); return;
+    case 'review': return startReview(branch, msg.reviewer);
+    case 'review_send': return reviewComments(branch, 'send', msg.ids ?? 'all');
+    case 'review_dismiss': return reviewComments(branch, 'dismiss', msg.ids ?? 'all');
     // The boss approves what the PM proposed. Nothing the PM writes runs without one of these.
     case 'pm_plan': {
       const b = pm?.log.find(e => e.id === msg.entry)?.blocks?.[msg.block];
@@ -524,6 +668,7 @@ async function action(msg) {
         try {
           if (it.do === 'merge') await action({ type: 'merge', branch: it.branch });
           else if (it.do === 'tell') sendToAgent(it.branch, it.text);
+          else if (it.do === 'review') await startReview(it.branch, it.agent);
           else if (it.do === 'stop') { if (!agents.has(it.branch)) throw new Error('No agent on that branch'); agents.get(it.branch).ctl.abort(); }
           it.status = 'done';
         } catch (e) { it.status = 'error'; it.note = e.message; }

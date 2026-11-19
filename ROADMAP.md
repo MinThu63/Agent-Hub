@@ -14,14 +14,16 @@
 - Multiple projects: a hub (hub.mjs) serves one page and runs one isolated project server per repo; project
   switcher with attention badges, an overview, an Add project dialog, and a saved project list
 - Legend popup explaining every symbol
+- Reviewer role ("Second opinion"): a different agent (Claude, Gemini or DeepSeek) reviews a finished branch
+  read-only and leaves comments on file/line; comments show beside the diff, can be sent to the author or
+  dismissed, and open issues block the merge gate. The PM can propose reviews and is told when they finish.
 
 ## Next (not built yet)
-1. **Reviewer role** — a second agent reviews another agent's branch (read-only), posts comments on
-   file/line, and a button sends the comments back to the author agent. Merge gate waits for the review.
-2. **Subagents** — an agent can spawn helper agents, shown as small dots under the parent.
-3. **All-projects board** — one screen showing every project's agents side by side (today: switcher + overview).
-4. **PM Level 2** — PM requests reviews from the reviewer role and flags likely file conflicts before merging.
-   PM memory across restarts (it currently forgets the conversation when restarted; plans survive).
+1. **Subagents** — an agent can spawn helper agents, shown as small dots under the parent.
+2. **All-projects board** — one screen showing every project's agents side by side (today: switcher + overview).
+3. **PM Level 2** — PM flags likely file conflicts before merging and remembers the conversation across restarts
+   (it currently forgets the chat when restarted; plans survive).
+4. **Small-window layout** and a **light/dark toggle**.
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

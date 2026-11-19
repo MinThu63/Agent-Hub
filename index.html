@@ -139,6 +139,17 @@
   #legend .lrow span{color:var(--text)}#legend .lrow small{display:block;color:var(--dim);font-size:12px}
   #legend .sw{display:inline-block;width:22px;height:4px;border-radius:2px;margin-right:6px;vertical-align:middle}
   #legend .lfoot{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+  /* second opinion (review) */
+  .rv{border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px;margin:0 0 12px}
+  .rv.rv-ok{border-color:#9ccf9c}
+  .rsel{width:auto;padding:4px 8px}
+  .rc{border-top:1px solid var(--line);padding:7px 0;font-size:13px}.rc.rcd{opacity:.55}
+  .rc code{font:11px monospace;color:var(--dim)}
+  .rx{border:0;background:none;color:var(--dim);padding:0 4px;font-size:12px;text-decoration:underline}
+  .sev{font-size:11px;border-radius:999px;padding:0 8px;border:1px solid var(--line);margin-right:6px;font-weight:600}
+  .sev.sv-issue{color:var(--danger);border-color:var(--danger)}.sev.sv-suggestion{color:var(--wait);border-color:var(--ring-wait)}.sev.sv-nit{color:var(--dim)}
+  .dc{white-space:normal;margin:2px 8px 6px 44px;padding:5px 9px;border-radius:8px;font:12px "Segoe UI",system-ui,sans-serif;background:#fff;border:1px solid var(--line)}
+  .dc-issue{border-color:var(--danger);background:#fdf3f2}.dc-suggestion{border-color:var(--ring-wait);background:#fffbef}
   /* projects */
   #projbar{display:flex;gap:6px;align-items:center;overflow-x:auto;max-width:56vw}
   .pj{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:4px 13px;background:var(--bg);color:var(--text);white-space:nowrap;font-weight:500}
@@ -387,7 +398,7 @@ function renderOrbit(){
     if(st==='done'){el('circle',{cx:x+17,cy:y-17,r:8,fill:'#15803d',stroke:PAPER,'stroke-width':2},g);
       el('polyline',{points:`${x+13},${y-17} ${x+16},${y-14} ${x+21},${y-20}`.replace(/\}/g,''),fill:'none',stroke:'#fff','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'},g)}
     el('text',{x,y:y+46,'text-anchor':'middle',fill:INK,'font-size':13,'font-weight':600},g).textContent=w.br.length>22?w.br.slice(0,21)+'…':w.br;
-    el('text',{x,y:y+62,'text-anchor':'middle',fill:STAT_COL[st]==='#d97706'?'#b45309':STAT_COL[st],'font-size':12},g).textContent=STAT_TXT_SHORT[st];
+    el('text',{x,y:y+62,'text-anchor':'middle',fill:STAT_COL[st]==='#d97706'?'#b45309':STAT_COL[st],'font-size':12},g).textContent=STAT_TXT_SHORT[st]+reviewTag(a);
     el('title',{},g).textContent=`${w.br}\n${a.task||''}`;
     g.onclick=e=>{e.stopPropagation();openPanel(w.br)};
     g.oncontextmenu=e=>openBranchMenu(e,w.br)});
@@ -469,7 +480,7 @@ function renderBoard(){
         :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
     else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}</div><div class="bar-run"><i></i></div>`;
     else if(k.state==='waiting')body=`<div class="cs" style="color:var(--wait)">Wants to: ${esc((a?.req?.text||'').slice(0,70))}</div>${a?.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}`;
-    else if(k.state==='done')body=`<div class="cs">Finished — ready to review.</div><div class="req"><button data-brev="${esc(k.branch)}">Review</button><button class="ok" data-bmerge="${esc(k.branch)}">Merge</button></div>`;
+    else if(k.state==='done')body=`<div class="cs">Finished. ${esc(reviewLine(a))}</div><div class="req"><button data-brev="${esc(k.branch)}">Review</button><button class="ok" data-bmerge="${esc(k.branch)}">Merge</button></div>`;
     else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">Stopped${a?.error?' — '+esc(a.error.slice(0,60)):''}</div>`;
     else if(k.state==='merged')body=`<div class="cs" style="color:var(--done)">Merged into ${esc(S.main)}</div>`;
     return `<div class="card" ${a?`data-bopen="${esc(k.branch)}"`:''}><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(k.title)}</b></div><div class="cs"><code>${esc(k.branch)}</code> · ${esc(agentLabel(k.agent))}</div>${body}</div>`};
@@ -538,6 +549,11 @@ const agentOf=b=>b===PM?(S?.pm||PM_STUB):S?.worktrees.find(w=>w.br===b)?.agent;
 const PM_INTRO='Your project manager. Tell it what you want built. It plans the work, runs the team, and reports back — you approve each step with a click.';
 const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:'Finished — ready to merge',merged:'Merged',stopped:'Stopped',removed:'Removed'};
 const agentLabel=h=>({claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'}[h]||h);
+const openIssues=a=>a?.review?.status==='done'?a.review.comments.filter(c=>c.status==='open'&&c.sev==='issue').length:0;
+function reviewTag(a){const rv=a?.review;if(!rv)return '';if(rv.status==='running')return ' · being reviewed';if(rv.status==='error')return ' · review failed';
+  const n=openIssues(a);return n?` · ${n} issue${n>1?'s':''}`:' · reviewed ✓'}
+function reviewLine(a){const rv=a?.review;if(!rv)return 'No review yet.';if(rv.status==='running')return `${agentLabel(rv.reviewer)} is reviewing…`;if(rv.status==='error')return 'Review failed.';
+  const n=openIssues(a);return n?`${agentLabel(rv.reviewer)} found ${n} issue${n>1?'s':''} to fix.`:`Reviewed by ${agentLabel(rv.reviewer)}: looks good.`}
 function planHtml(e,bi,b){
   if(b.dismissed)return '<div class="note">Plan dismissed</div>';
   const anyTodo=b.tasks.some(t=>t.state==='todo'&&!t.approved);
@@ -553,7 +569,7 @@ function planHtml(e,bi,b){
 function actionsHtml(e,bi,b){
   const open=b.items.some(i=>i.status==='proposed');
   return `<div class="plan"><div class="pth"><b>Proposed actions</b></div>`+b.items.map((it,i)=>{
-    const label=it.do==='merge'?`Merge <code>${esc(it.branch)}</code> into ${esc(S.main)}`:it.do==='stop'?`Stop <code>${esc(it.branch)}</code>`:`Tell <code>${esc(it.branch)}</code>: “${esc(it.text)}”`;
+    const label=it.do==='review'?`Ask <b>${it.agent?esc(agentLabel(it.agent)):'another agent'}</b> to review <code>${esc(it.branch)}</code>`:it.do==='merge'?`Merge <code>${esc(it.branch)}</code> into ${esc(S.main)}`:it.do==='stop'?`Stop <code>${esc(it.branch)}</code>`:`Tell <code>${esc(it.branch)}</code>: “${esc(it.text)}”`;
     return `<div class="pt"><div>${label}</div>${it.why?`<div class="pm">${esc(it.why)}</div>`:''}
       ${it.status==='proposed'?`<div class="req"><button class="ok" data-act="one" data-e="${e.id}" data-b="${bi}" data-i="${i}">Approve</button><button data-act="skip" data-e="${e.id}" data-b="${bi}" data-i="${i}">Skip</button></div>`
         :`<span class="res ${it.status==='done'?'allowed':it.status==='error'?'denied':''}">${it.status==='done'?'✓ Done':it.status==='skipped'?'Skipped':'✕ '+esc(it.note)}</span>`}</div>`}).join('')+
@@ -586,13 +602,32 @@ function chatHtml(a){
 
 function parsePatch(patch){const m={};
   (patch||'').split(/^diff --git /m).slice(1).forEach(sec=>{const nm=sec.match(/^a\/.* b\/(.+)\n/);if(nm)m[nm[1]]=sec});return m}
-function diffHtml(sec){if(!sec)return '<div class="note">No diff available</div>';
-  const out=[];let started=false;
+// Diff of one file; review comments that point at a line are shown right under that line.
+function diffHtml(sec,file,cmts=[]){if(!sec)return '<div class="note">No diff available</div>';
+  const out=[];let started=false,n=0;
   for(const ln of sec.split('\n')){
-    if(ln.startsWith('@@')){started=true;out.push(`<div class="dl hunk">${esc(ln)}</div>`);continue}
+    if(ln.startsWith('@@')){started=true;const h=ln.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);if(h)n=+h[1];out.push(`<div class="dl hunk">${esc(ln)}</div>`);continue}
     if(!started||ln.startsWith('\\'))continue;
-    const c=ln[0]==='+'?'add':ln[0]==='-'?'del':'';out.push(`<div class="dl ${c}">${esc(ln)||' '}</div>`)}
+    const c=ln[0]==='+'?'add':ln[0]==='-'?'del':'';out.push(`<div class="dl ${c}">${esc(ln)||' '}</div>`);
+    if(ln[0]!=='-'){cmts.filter(x=>x.file===file&&x.line===n).forEach(x=>out.push(`<div class="dc dc-${x.sev}"><b>${esc(x.sev)}</b> ${esc(x.text)}</div>`));n++}}
   return `<div class="diff">${out.join('')||'<div class="note">Binary or empty change</div>'}</div>`}
+
+// "Second opinion": another agent reviews the changes (read-only) and leaves comments.
+let RV_PICK=null;
+function reviewHtml(a,d){
+  const W=S.workers||[],rv=a.review,defaultRv=W.find(k=>k!==a.h)||W[0],pick=W.includes(RV_PICK)?RV_PICK:defaultRv;
+  const sel=`<select id="rvSel" class="rsel" title="Who should review it">${W.map(k=>`<option value="${k}" ${k===pick?'selected':''}>${esc(agentLabel(k))}</option>`).join('')}</select>`;
+  const busy=a.status==='running'||a.status==='waiting';
+  if(!rv)return `<div class="rv"><div class="pth"><b>Second opinion</b></div><div class="pm">Ask another agent to read these changes and leave comments before you merge. It can only read, never change anything.</div><div class="req">${sel}<button class="ok" data-rv="ask" ${busy?'disabled title="Wait until the agent finishes"':''}>Ask for review</button></div></div>`;
+  if(rv.status==='running')return `<div class="rv"><div class="pth"><b>Second opinion</b><span class="pill p-running">${esc(agentLabel(rv.reviewer))} is reviewing…</span></div><div class="bar-run"><i></i></div></div>`;
+  if(rv.status==='error')return `<div class="rv"><div class="pth"><b>Second opinion</b><span class="pill p-stopped">Failed</span></div><div class="pm">${esc(rv.error)}</div><div class="req">${sel}<button data-rv="ask">Try again</button></div></div>`;
+  const open=rv.comments.filter(c=>c.status==='open'),issues=open.filter(c=>c.sev==='issue').length,stale=d&&d.tip&&rv.tip&&d.tip!==rv.tip;
+  const good=rv.verdict==='approve'&&!issues;
+  return `<div class="rv ${good?'rv-ok':''}"><div class="pth"><b>Second opinion · ${esc(agentLabel(rv.reviewer))}</b><span class="pill ${good?'p-done':'p-waiting'}">${good?'Looks good':'Changes suggested'}</span></div>
+    <div class="pm">${esc(rv.summary)}</div>${stale?'<div class="pm" style="color:var(--wait)">The agent changed things after this review. Consider a re-review.</div>':''}
+    ${rv.comments.map(c=>`<div class="rc ${c.status==='open'?'':'rcd'}"><span class="sev sv-${c.sev}">${esc(c.sev)}</span>${c.file?`<code>${esc(c.file)}${c.line?':'+c.line:''}</code> `:''}${esc(c.text)}
+      ${c.status==='open'?`<button class="rx" data-rvc="${c.id}" title="Dismiss this comment">dismiss</button>`:`<span class="pm"> — ${c.status==='sent'?'sent to the author':'dismissed'}</span>`}</div>`).join('')||'<div class="pm">No comments.</div>'}
+    <div class="req">${open.length?`<button class="ok" data-rv="send">Send ${open.length} comment${open.length>1?'s':''} to ${esc(agentLabel(a.h))}</button><button data-rv="dismissall">Dismiss all</button>`:''}${sel}<button data-rv="ask">Re-review</button></div></div>`}
 
 function changesHtml(){
   const d=CH[PANEL];if(!d)return '<div class="note">Loading changes…</div>';
@@ -600,8 +635,10 @@ function changesHtml(){
   const add=d.files.reduce((s,f)=>s+f.add,0),del=d.files.reduce((s,f)=>s+f.del,0),pm=parsePatch(d.patch);
   let h=`<div class="sum">${d.files.length} file${d.files.length===1?'':'s'} <b class="pa">+${add}</b> <b class="pd">−${del}</b> · ${d.ahead} commit${d.ahead===1?'':'s'} · ${d.behind?`${d.behind} behind ${esc(S.main)}`:`up to date with ${esc(S.main)}`}</div>`;
   if(d.uncommitted)h+=`<div class="ask" style="border-color:var(--line)">${d.uncommitted} change${d.uncommitted>1?'s':''} not committed yet — they are not in the diff below.</div>`;
+  const ag=agentOf(PANEL),rcs=ag?.review?.status==='done'?ag.review.comments:[];
+  if(ag&&PANEL!==PM)h+=reviewHtml(ag,d);
   h+=d.files.length?d.files.map(f=>{const key=PANEL+'|'+f.file,open=EXP.has(key),i=f.file.lastIndexOf('/');
-    return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file]):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
+    return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file],f.file,rcs):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
   if(d.truncated)h+='<div class="note">Diff is large — truncated.</div>';
   if(d.commits.length)h+=`<div class="csec">Commits</div>`+d.commits.map(c=>`<div class="cm"><code>${esc(c.id)}</code><span style="flex:1">${esc(c.msg)}</span><span style="color:var(--dim)">${esc(c.when)}</span></div>`).join('');
   return h;
@@ -631,6 +668,12 @@ function renderPanel(){
     if(k==='dismiss')m.dismiss=true;else m.task=k==='all'?'all':b.dataset.t;send(m)});
   pb.querySelectorAll('[data-act]').forEach(b=>{b.onclick=()=>{const k=b.dataset.act;
     send({type:'pm_act',entry:+b.dataset.e,block:+b.dataset.b,idx:k==='all'?'all':+b.dataset.i,skip:k==='skip'||undefined})}});
+  pb.querySelectorAll('[data-rv]').forEach(b=>b.onclick=()=>{const k=b.dataset.rv;
+    if(k==='ask')send({type:'review',branch:PANEL,reviewer:$('#rvSel')?.value});
+    else if(k==='send')send({type:'review_send',branch:PANEL});
+    else if(k==='dismissall')send({type:'review_dismiss',branch:PANEL})});
+  pb.querySelectorAll('[data-rvc]').forEach(b=>b.onclick=()=>send({type:'review_dismiss',branch:PANEL,ids:+b.dataset.rvc}));
+  const rsel=$('#rvSel');if(rsel)rsel.onchange=()=>{RV_PICK=rsel.value};
   pb.querySelectorAll('[data-f]').forEach(r=>r.onclick=()=>{EXP.has(r.dataset.f)?EXP.delete(r.dataset.f):EXP.add(r.dataset.f);renderPanel()});
 
   // merge gate (Changes tab)
@@ -679,6 +722,7 @@ function legendHtml(){
     <div class="lsec">Command screen</div>
     ${row(PM_ICON,'The PM, in the middle','The orange number is how many things wait for your approval. Click it to talk to the PM.')}
     <div class="lrow"><span>Click an agent to open its chat and changes. Right-click it for git actions.</span></div>
+    <div class="lrow"><span><b>Second opinion:</b> on a finished agent, open <i>Changes</i> and ask another agent to review it. Its comments appear next to the changed lines, and merging waits for open issues.</span></div>
     <div class="lsec">Project history</div>
     ${row(dotIcon(false),'A change','One saved change (a commit). Hover to read it, click to open it.')}
     ${row(dotIcon(true),'A merge','A big ring: an agent’s work was merged into the main project.')}

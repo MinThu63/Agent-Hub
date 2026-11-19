@@ -766,10 +766,18 @@ function renderHistory(){
   S.commits.forEach(c=>c.p.forEach(pid=>{const a=pos[c.id],b=pos[pid];if(!b)return;
     const d=a.x===b.x?`M${a.x} ${a.y}V${b.y}`:`M${a.x} ${a.y}C${a.x} ${a.y+ROW*.8} ${b.x} ${b.y-ROW*.8} ${b.x} ${b.y}`;
     el('path',{d,stroke:colOf(c.br),'stroke-width':2.5,fill:'none'},svg)}));
+  // Dark mode: each commit is a bright dot with a soft glow in its branch colour (a light shining).
+  const dk=document.documentElement.getAttribute('data-theme')==='dark',gid={};
+  if(dk){const defs=el('defs',{},svg);[...new Set(S.commits.map(c=>colOf(c.br)))].forEach((hex,k)=>{gid[hex]='hg'+k;const rg=el('radialGradient',{id:'hg'+k},defs);
+    [[0,.95],[.28,.55],[1,0]].forEach(([o,a])=>el('stop',{offset:o,'stop-color':hex,'stop-opacity':a},rg))});
+    const wg=el('radialGradient',{id:'hgw'},defs);[[0,.95],[.45,.4],[1,0]].forEach(([o,a])=>el('stop',{offset:o,'stop-color':'#ffffff','stop-opacity':a},wg))}
   const tx=X(S.lanes.length)+12;
   S.commits.forEach(c=>{const p=pos[c.id],g=el('g',{class:'row','data-id':c.id},svg);
     el('rect',{class:'hit',x:0,y:p.y-ROW/2,width:W,height:ROW,fill:'transparent'},g);
-    el('circle',{cx:p.x,cy:p.y,r:6,fill:CARD,stroke:colOf(c.br),'stroke-width':3},g);
+    if(dk){const halo=el('circle',{cx:p.x,cy:p.y,r:c.p.length>1?24:20,fill:`url(#${gid[colOf(c.br)]})`,'pointer-events':'none'},g);
+      el('circle',{cx:p.x,cy:p.y,r:c.p.length>1?13:11,fill:'url(#hgw)','pointer-events':'none'},g); // white bloom under the dot
+      if(c===S.commits[0])el('animate',{attributeName:'r',values:'17;27;17',dur:'2.6s',repeatCount:'indefinite'},halo)} // the newest commit breathes
+    el('circle',{cx:p.x,cy:p.y,r:6,fill:dk?'#ffffff':CARD,stroke:colOf(c.br),'stroke-width':dk?2.5:3},g);
     el('text',{x:tx,y:p.y+4,fill:INK,'font-size':13},g).textContent=c.msg.length>56?c.msg.slice(0,56)+'…':c.msg;
     el('title',{},g).textContent=`${c.msg}\n${c.author} · ${c.when}`;
     el('text',{x:tx+400,y:p.y+4,fill:DIM,'font-size':11,'font-family':'monospace'},g).textContent=`${c.id}  ${c.br}  ${c.when}`;

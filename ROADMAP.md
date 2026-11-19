@@ -39,6 +39,10 @@
 - All agents "Mesh headers": every project card starts with a small live Mesh (PM sphere with its agents as points; working agents
   send signals, waiting ones swell, merged ones flow into the PM). One shared WebGL renderer draws all of them, charcoal on paper in
   Light mode and white on graphite in Dark mode; click a header to open the project. Uses the same "Classic view" setting as the Command tab.
+- Projects "Constellation": the Projects tab shows every project as a wire orb floating in space, bigger for bigger teams, with rings of
+  beads for working (moving), waiting (swelling) and done (still) agents, the current project ringed, and a ghost orb for "+ Add a project".
+  Hover an orb for its details and latest commit, click to open, and use the small x on its label to remove it. Same "Classic view"
+  setting and fallbacks as the other tabs; narrow windows keep the card grid.
 - Light/dark theme: Warm paper (light) and Graphite (dark, neutral greys with a white accent), a toggle in the top bar, the choice is remembered,
   and until you choose it follows the system setting. All colors are theme variables.
 

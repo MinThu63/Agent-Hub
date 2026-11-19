@@ -160,6 +160,9 @@ function removeProject(id) {
 const server = http.createServer((req, res) => {
   if (req.url === '/' || req.url === '/index.html') {
     res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }); res.end(fs.readFileSync(path.join(HERE, 'index.html')));
+  } else if (req.url === '/vendor/three.min.js') { // 3D library, served from this install (works offline)
+    try { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'public, max-age=86400' }); res.end(fs.readFileSync(path.join(HERE, 'node_modules', 'three', 'build', 'three.min.js'))); }
+    catch { res.writeHead(404); res.end(); }
   } else { res.writeHead(404); res.end(); }
 });
 const wss = new WebSocketServer({ noServer: true });

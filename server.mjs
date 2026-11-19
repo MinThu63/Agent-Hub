@@ -304,6 +304,8 @@ async function runClaude(a) {
     prompt: inputs(),
     options: {
       cwd: a.dir, permissionMode: a.pm ? 'default' : 'acceptEdits', abortController: a.ctl,
+      ...(a.resumeId ? { resume: a.resumeId } : {}), // a resumed worker picks its earlier conversation back up
+      ...(a.pm ? { additionalDirectories: [WT_ROOT] } : {}), // the PM can read every worker's worktree (read-only)
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
       ...(a.h === 'deepseek' ? { env: deepseekEnv() } : {}),
       // The PM can only read: only these built-in tools exist for it, and anything else is denied outright.
@@ -321,6 +323,7 @@ async function runClaude(a) {
     },
   });
   for await (const m of q) {
+    if (m.session_id && !a.pm) a.sessionId = m.session_id; // remembered so a stopped worker can be resumed
     if (m.type === 'system' && /^task_/.test(m.subtype || '')) { handleTaskEvent(a, m, calls); continue; }
     if (m.type === 'assistant' && m.parent_tool_use_id) { // a helper's own step: shown on the helper, not as the parent's
       const s = a.subs?.find(x => x.tuid === m.parent_tool_use_id);
@@ -373,7 +376,8 @@ async function runGemini(a) {
     }
     if (m.method === 'session/request_permission') {
       const opts = m.params.options || [], tc = m.params.toolCall || {};
-      const ok = await askUser(a, tc.kind || 'tool', tc.title || 'Gemini action');
+      const harmless = ['read', 'search'].includes(tc.kind) || (tc.kind === 'execute' && isReadOnlyCommand(tc.rawInput?.command || tc.title));
+      const ok = harmless || await askUser(a, tc.kind || 'tool', tc.title || 'Gemini action');
       const pick = ok ? opts.find(o => o.kind === 'allow_once') : opts.find(o => o.kind === 'reject_once');
       return out({ id: m.id, result: { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } } });
     }
@@ -414,13 +418,34 @@ async function startAgent(branch, prompt, harness = 'claude', from) {
   const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, h: harness, log: [], ctl: new AbortController() };
   mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt); a.since = Date.now();
   agents.set(branch, a); broadcast();
-
+  launch(a);
+}
+function launch(a) {
   (async () => {
-    try { await (harness === 'gemini' ? runGemini(a) : runClaude(a)); } // claude + deepseek share the Claude engine
+    try { await (a.h === 'gemini' ? runGemini(a) : runClaude(a)); } // claude + deepseek share the Claude engine
     catch (e) { a.status = 'idle'; a.error = a.ctl.signal.aborted ? 'Stopped' : e.message; a.task = a.error; a.req = null; addLog(a, a.error, 'note');
       if (a.error !== 'Stopped') pmEvent(a, 'stopped with an error', a.error.slice(0, 200)); }
     broadcast();
   })();
+}
+
+// Bring a stopped worker back on the same branch and worktree. Claude/DeepSeek reopen their earlier conversation;
+// Gemini (or a worker that never got going) starts a fresh session and is told to check what is already done.
+function resumeAgent(branch, raw) {
+  const a = agents.get(branch);
+  if (!a) throw new Error('No agent on this branch');
+  if (a.status !== 'idle') throw new Error(`${a.name} is not stopped`);
+  if (!fs.existsSync(a.dir)) throw new Error('Its worktree is gone — start a new agent on a new branch');
+  const extra = (raw || '').trim();
+  a.resumeId = a.h !== 'gemini' ? a.sessionId || '' : '';
+  a.ctl = new AbortController(); a.error = null; a.req = null; a.since = Date.now();
+  mkInbox(a);
+  const msg = a.resumeId
+    ? `You were stopped and are being resumed. Continue your task from where you left off.${extra ? '\n' + extra : ''}`
+    : `Your earlier session was stopped. Your original task was:\n${a.prompt}\n\nYour worktree still has everything you did so far: run "git status" and "git diff" to see what is already done, then finish the task.${extra ? '\n' + extra : ''}`;
+  addLog(a, extra ? `Resumed — ${extra}` : 'Resumed', 'note'); a.lastPrompt = msg;
+  a.status = 'running'; a.task = 'Resuming…'; a.inbox.push(msg);
+  broadcast(); launch(a);
 }
 
 // Send a follow-up message to a running or finished agent.
@@ -428,7 +453,7 @@ function sendToAgent(branch, raw) {
   const a = agents.get(branch), text = (raw || '').trim();
   if (!a) throw new Error('No agent on this branch');
   if (!text) return;
-  if (a.status === 'idle') throw new Error(`${a.name} has stopped — start a new agent on a new branch`);
+  if (a.status === 'idle') throw new Error(`${a.name} has stopped — resume it first`);
   if (a.req) pending.get(a.req.id)?.(false); // replying instead of approving = deny, then redirect
   a.lastPrompt = text; addLog(a, text, 'user');
   if (a.status !== 'running') a.since = Date.now();
@@ -567,7 +592,7 @@ function reviewComments(branch, op, ids) {
     sendToAgent(branch, `A reviewer (${rv.reviewer}) checked your work and left comments. Please address each one that makes sense, then reply with a short summary of what you changed or why you didn't:\n` +
       sel.map(c => `- [${c.sev}] ${c.file ? c.file + (c.line ? ':' + c.line : '') + ' — ' : ''}${c.text}`).join('\n'));
     sel.forEach(c => { c.status = 'sent'; });
-  } else sel.forEach(c => { c.status = 'dismissed'; });
+  } else sel.forEach(c => { c.status = op === 'fixed' ? 'fixed' : 'dismissed'; });
 }
 
 // ---------- PM (project manager) ----------
@@ -578,18 +603,19 @@ const WORKERS = () => ['claude', ...(process.env.GEMINI_API_KEY ? ['gemini'] : [
 const pmPrompt = () => `You are the Project Manager (PM) of the git repository in your current directory. You work for "the boss" (the user), who is not necessarily technical. The boss talks ONLY to you. You cannot edit files or run commands — worker agents (${WORKERS().join(', ')}) do the coding, each in its own git worktree on its own branch. The main branch is "${MAIN}".
 
 How you work:
-1. When the boss gives a goal, look at the repo briefly (Read/Glob/Grep, only what you need). Ask at most one or two short questions only if truly essential; otherwise propose a plan.
-2. A plan has at most 6 small tasks. Tasks must touch DIFFERENT files so parallel workers never conflict. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly and prefer claude for tricky or architectural work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Claude and DeepSeek workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
+1. When the boss gives a goal, look at the repo briefly (Read/Glob/Grep, only what you need). Ask at most one or two short questions, but DO ask before planning when the result depends on facts only the boss has: who the audience is (for a deck, pitch or document: the funder, customer or reader) and the real numbers or names to use. Never plan around [TBC] placeholders when a question would fix it. Otherwise propose a plan. For visual work (a deck, a page, a design), plan a one-task prototype first (for example a single slide or screen) so the boss can approve the look before the rest is built.
+2. Prefer FEWER, BIGGER tasks: use one worker for simple work, and split only when parts are truly independent (at most 6 tasks). Tasks must touch DIFFERENT files so parallel workers never conflict. If tasks share code (for example helper functions or a theme), do not make the others wait for one worker: write the shared interface (names, signatures, colours, file paths) into EVERY task's prompt so all of them can start at once. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly and prefer claude for tricky or architectural work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Claude and DeepSeek workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
 3. Emit the plan as ONE fenced block with language "plan", preceded by 2-3 plain sentences for the boss:
 \`\`\`plan
-{"summary":"...","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
+{"summary":"...","output":"what the finished result is and where the boss will find it, e.g. slides/deck.pptx in the main folder after the merge","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
 \`\`\`
 The boss approves it in the UI. Never say work has started until the status shows it.
 4. Every boss message and system event comes with an auto-generated <status> block listing the worker agents. Use only it for progress; never invent status. Report plainly: who is working, who needs the boss, who finished and which files changed. A branch counts as merged only if it appears under "Already merged" in the status; never assume a merge happened because a branch left the list. For working agents the status shows how long they have been working, when they last did something and which files they have edited so far; use that to say whether one looks stuck. Only propose merge for branches whose status says "merge: allowed".
 5. To propose actions, emit ONE fenced block with language "actions":
 \`\`\`actions
-{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"review","branch":"feat/x","agent":"gemini","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."}]}
+{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"review","branch":"feat/x","agent":"gemini","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."},{"do":"resume","branch":"feat/z","text":"optional extra instruction","why":"..."},{"do":"resolve","branch":"feat/x","why":"..."}]}
 \`\`\`
+"resume" brings a stopped worker back on the same branch with its earlier work and conversation (status says "stopped ... can be resumed"); to message a stopped worker, propose "resume" with the message in "text". "resolve" marks a branch's open review comments as fixed, use it only after the author has really addressed them (check the diff); when a branch changed a lot since its review, propose a fresh "review" instead. You can also Read files inside a worker's worktree (the folder ${WT_ROOT}, one subfolder per branch with "/" replaced by "-") and in the main folder: use this to check a finished result yourself, and to confirm a merge by reading the file in the main folder.
 Only propose merging a branch whose status is finished. The boss approves in the UI. Merge dependencies first.
 A "review" action asks a different worker (pick a different one than the author, in "agent") to read a finished branch and leave comments; the status block shows each branch's review ("review: none / running / approved / N issue(s) open"). For anything non-trivial, propose a review before proposing the merge, and do not propose merging a branch that has open review issues until they are sent back to the author or dismissed.
 When the status shows "WOULD CONFLICT" or "File overlaps", warn the boss in plain words before any merge: say which branches and files, recommend a merge order (merge the cleaner one first), and propose a "tell" action asking the other agent to update from ${MAIN}: it should run "git merge ${MAIN}" in its worktree, resolve the conflicts keeping both sides' intent, commit, and report. Never propose merging a branch that would conflict.
@@ -615,7 +641,9 @@ function loadPm() {
     if (!Array.isArray(d.log) || !d.log.length) return;
     LOGSEQ = Math.max(LOGSEQ, d.seq || 0, ...d.log.map(e => e.id || 0));
     // An approval doesn't survive a restart: tasks that hadn't started must be approved again.
-    for (const e of d.log) for (const b of e.blocks || []) if (b.type === 'plan') for (const t of b.tasks) if (!t.started) t.approved = false;
+    // A task that was waiting on others keeps its approval: it still only starts once what it waits for is merged.
+    // Tasks that were ready to start must be approved again.
+    for (const e of d.log) for (const b of e.blocks || []) if (b.type === 'plan') for (const t of b.tasks) if (!t.started && !t.after?.length) t.approved = false;
     pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: d.log, ctl: new AbortController(), started: false };
     mkInbox(pm); addLog(pm, 'Restored your earlier conversation. Agents that were running before the restart have stopped.', 'note');
   } catch {}
@@ -662,7 +690,7 @@ async function statusText() {
       const all = lines(await git(['diff', '--name-only', await git(['merge-base', MAIN, b]), b]));
       fileSets.set(b, new Set(all)); files = all.slice(0, 8);
     } catch {}
-    const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''}` }[a.status];
+    const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''} — can be resumed` }[a.status];
     const rv = a.review, issues = rv?.status === 'done' ? rv.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
     const review = !rv ? 'none' : rv.status === 'running' ? `running (${rv.reviewer})` : rv.status === 'error' ? 'failed' : rv.verdict === 'approve' && !issues ? `approved by ${rv.reviewer}` : `${issues} issue(s) open, reviewed by ${rv.reviewer}`;
     let live = '';
@@ -721,18 +749,29 @@ function normalizePlan(d) {
       files: (Array.isArray(t.files) ? t.files : []).map(String).slice(0, 12), after: (Array.isArray(t.after) ? t.after : []).map(String).slice(0, 6), approved: false, error: '' });
   }
   for (const t of tasks) t.after = t.after.filter(x => ids.has(x) && x !== t.id);
-  return tasks.length ? { type: 'plan', summary: String(d.summary || '').slice(0, 300), tasks, dismissed: false } : null;
+  // Heads-up for the boss: parallel tasks that list the same file will conflict at merge time.
+  const warnings = [];
+  const reach = (t, seen = new Set()) => { for (const id of t.after) if (!seen.has(id)) { seen.add(id); reach(tasks.find(x => x.id === id) || { after: [] }, seen); } return seen; };
+  for (let i = 0; i < tasks.length; i++) for (let j = i + 1; j < tasks.length; j++) {
+    const shared = tasks[i].files.filter(f => tasks[j].files.includes(f));
+    if (shared.length && !reach(tasks[i]).has(tasks[j].id) && !reach(tasks[j]).has(tasks[i].id))
+      warnings.push(`"${tasks[i].title}" and "${tasks[j].title}" both change ${shared.join(', ')} and run in parallel — expect a merge conflict.`);
+  }
+  if (tasks.length >= 4 && tasks.every(t => t.prompt.length < 220)) warnings.push('Many very small tasks — one bigger task may be faster and avoid coordination overhead.');
+  return tasks.length ? { type: 'plan', summary: String(d.summary || '').slice(0, 300), output: String(d.output || '').slice(0, 300), warnings, tasks, dismissed: false } : null;
 }
 function normalizeActions(d) {
   const items = [];
   for (const x of (Array.isArray(d?.actions) ? d.actions : []).slice(0, 10)) {
-    const act = ['merge', 'tell', 'stop', 'review'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
+    const act = ['merge', 'tell', 'stop', 'review', 'resume', 'resolve'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
     if (!act || !BRANCH_RE.test(branch) || (act === 'tell' && !String(x.text || '').trim())) continue;
     const item = { do: act, branch, agent: WORKERS().includes(x.agent) ? x.agent : '', text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' };
     // Reject what cannot work right now, up front, so the boss never approves something that is certain to fail.
     const target = agents.get(branch);
-    if ((act === 'tell' || act === 'stop') && !target) { item.status = 'error'; item.note = 'No agent is running on that branch.'; }
-    else if (act === 'tell' && target.status === 'idle') { item.status = 'error'; item.note = `${target.name} has stopped and can't receive messages — start a new agent on a new branch.`; }
+    if ((act === 'tell' || act === 'stop' || act === 'resume' || act === 'resolve') && !target) { item.status = 'error'; item.note = 'No agent is on that branch.'; }
+    else if (act === 'tell' && target.status === 'idle') { item.status = 'error'; item.note = `${target.name} has stopped — propose "resume" first, then "tell".`; }
+    else if (act === 'resume' && target.status !== 'idle') { item.status = 'error'; item.note = `${target.name} is not stopped.`; }
+    else if (act === 'resolve' && !(target.review?.status === 'done' && target.review.comments.some(c => c.status === 'open'))) { item.status = 'error'; item.note = 'There are no open review comments on that branch.'; }
     else if (act === 'stop' && target.status === 'idle') { item.status = 'error'; item.note = `${target.name} is already stopped.`; }
     items.push(item);
   }
@@ -764,6 +803,10 @@ async function tickPlans() {
   for (const b of blocks) {
     const state = {}; for (const t of b.tasks) state[t.id] = await planTaskState(t, branches);
     for (const t of b.tasks) {
+      // Tell the PM (once) when a task that was waiting on others can now be started.
+      if (!t.approved && !t.unblocked && t.after.length && state[t.id] === 'todo' && t.after.every(id => state[id] === 'merged')) {
+        t.unblocked = true; pmEvent({ branch: t.branch, h: t.agent }, 'is unblocked', 'everything it waited for is merged; it is ready for the boss to start');
+      }
       if (!t.approved || t.error || state[t.id] !== 'todo' || starting.has(t.branch)) continue;
       if (!t.after.every(id => state[id] === 'merged')) continue;
       starting.add(t.branch); t.started = true;
@@ -797,6 +840,8 @@ async function action(msg) {
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
     case 'send': return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
     case 'stop': (branch === '@pm' ? pm : agents.get(branch))?.ctl.abort(); return;
+    case 'resume': return resumeAgent(branch, msg.text);
+    case 'review_fixed': return reviewComments(branch, 'fixed', msg.ids ?? 'all');
     case 'review': return startReview(branch, msg.reviewer);
     case 'review_send': return reviewComments(branch, 'send', msg.ids ?? 'all');
     case 'review_dismiss': return reviewComments(branch, 'dismiss', msg.ids ?? 'all');
@@ -818,6 +863,8 @@ async function action(msg) {
           if (it.do === 'merge') await action({ type: 'merge', branch: it.branch });
           else if (it.do === 'tell') sendToAgent(it.branch, it.text);
           else if (it.do === 'review') await startReview(it.branch, it.agent);
+          else if (it.do === 'resume') resumeAgent(it.branch, it.text);
+          else if (it.do === 'resolve') reviewComments(it.branch, 'fixed', 'all');
           else if (it.do === 'stop') { if (!agents.has(it.branch)) throw new Error('No agent on that branch'); agents.get(it.branch).ctl.abort(); }
           it.status = 'done';
         } catch (e) { it.status = 'error'; it.note = e.message; }
@@ -880,6 +927,9 @@ async function cleanup(branch, deleteBranch) {
 const server = http.createServer((req, res) => {
   if (req.url === '/' || req.url === '/index.html') {
     res.writeHead(200, { 'content-type': 'text/html' }); res.end(fs.readFileSync(path.join(HERE, 'index.html')));
+  } else if (req.url === '/vendor/three.min.js') { // 3D library, served from this install (works offline)
+    try { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'public, max-age=86400' }); res.end(fs.readFileSync(path.join(HERE, 'node_modules', 'three', 'build', 'three.min.js'))); }
+    catch { res.writeHead(404); res.end(); }
   } else { res.writeHead(404); res.end(); }
 });
 server.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, ws => wss.emit('connection', ws, req)));

@@ -22,13 +22,17 @@
   (Allow/Deny and Merge work without switching projects)
 
 - PM Level 2: the PM's chat and plans are saved per project and restored after a restart (it resumes with a
-  summary; plan approvals must be re-given). Conflicts are detected before merging (git merge-tree dry run):
+  summary; approvals of tasks waiting on others are kept, ready-to-start tasks must be re-approved). Conflicts are detected before merging (git merge-tree dry run):
   the merge gate explains them, the Changes tab offers "Ask the agent to fix it", and the PM warns about
   overlapping files and recommends a merge order.
 - Small-window layout: the PM/agent panel becomes a drawer with a backdrop below 980px; below 760px the left menu
   becomes a bottom tab bar, project buttons get their own row, and Board / All agents columns swipe sideways.
 
-- Light/dark theme: Warm paper (light) and Twilight (dark), a toggle in the top bar, the choice is remembered,
+- 3D Command view ("Mesh"): the PM is a breathing wire sphere and every agent a point on dendrites, with signals running
+  to working agents, a swelling point for "needs you", and merged work flowing into the PM. Light mode uses charcoal ink on
+  paper with plum signals; dark mode uses white on graphite. A "Classic view" button (and reduced-motion / no-WebGL)
+  falls back to the SVG orbit. three.js is installed locally and served at /vendor/three.min.js.
+- Light/dark theme: Warm paper (light) and Graphite (dark, neutral greys with a white accent), a toggle in the top bar, the choice is remembered,
   and until you choose it follows the system setting. All colors are theme variables.
 
 - Helpers (subagents): when a Claude or DeepSeek agent starts helper agents, each appears as a card in the agent's
@@ -38,6 +42,12 @@
 - Add project can set a folder up: if it isn't a Git project (or has no commits), the dialog explains what will
   happen and one click runs git init and a first commit. Secrets and junk (.env, keys, node_modules, logs) are
   excluded through .git/info/exclude, so no visible file is added. Empty folders get an empty first commit.
+
+- PM feedback round: Stop confirms; merged branches stay visible (from git history); live elapsed time and files edited;
+  read-only shell commands auto-approved; PM actions that can't work are rejected up front; pause/resume of stopped
+  workers (Claude/DeepSeek reopen their conversation); "Mark fixed" for review issues; PM can read worktrees; plans show
+  the deliverable and warnings; "Unblocked" badge and PM notice; stricter PM prompt (audience first, prototype first,
+  fewer bigger tasks, shared interface in every prompt).
 
 ## Next (not built yet)
 - Nothing planned. Ideas below, or whatever real use shows is awkward.

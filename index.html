@@ -20,14 +20,14 @@
     --inbox-line:#e9c98a;--inbox-code:#fff7e0;--on-need:#7c3a06;--on-chip:#6b1478;--user-text:#3b0764;
     --on-pri:#ffffff;--pri-hover:#86198f;--scrim:#2b24174d;--backdrop:#2b241766;
     --serif:Georgia,"Times New Roman",serif;--shadow:0 8px 24px #2b24172e}
-  /* Twilight: the dark theme */
-  :root[data-theme="dark"]{color-scheme:dark;--bg:#14122b;--panel:#1d1a3a;--line:#322e5c;--text:#ece9ff;--dim:#9a95c9;
-    --run:#60a5fa;--wait:#fbbf24;--ring-wait:#f59e0b;--done:#4ade80;--idle:#7c78a8;--accent:#e879f9;--danger:#fb7185;
-    --t-accent:#3a1f4d;--t-wait:#3a2a0e;--t-done:#123a22;--t-danger:#4a1d28;--code:#262247;--hover:#ffffff12;
-    --card:#252145;--bubble:#2a2650;--ask-bg:#33270f;--plan-bg:#2b1a38;--plan-line:#6a3a80;--diff-bg:#18162f;
-    --ok-bg:#12301d;--no-bg:#3d1a24;--track:#322e5c;--line-working:#3a5090;--line-merged:#2f6b45;
-    --inbox-line:#6a4a14;--inbox-code:#4a3512;--on-need:#fbbf24;--on-chip:#f0abfc;--user-text:#f5d0fe;
-    --on-pri:#1a0a22;--pri-hover:#f0abfc;--scrim:#00000099;--backdrop:#000000a6;--shadow:0 8px 24px #00000088}
+  /* Graphite: the dark theme (neutral greys, white accent) */
+  :root[data-theme="dark"]{color-scheme:dark;--bg:#0e0f11;--panel:#16181b;--line:#26292e;--text:#e8e9eb;--dim:#8b9097;
+    --run:#60a5fa;--wait:#fbbf24;--ring-wait:#f59e0b;--done:#4ade80;--idle:#6b7280;--accent:#ffffff;--danger:#fb7185;
+    --t-accent:#26292e;--t-wait:#3a2a0e;--t-done:#123a22;--t-danger:#4a1d28;--code:#1c1f23;--hover:#ffffff12;
+    --card:#1c1f23;--bubble:#202428;--ask-bg:#33270f;--plan-bg:#1c1f23;--plan-line:#3a3f47;--diff-bg:#121316;
+    --ok-bg:#12301d;--no-bg:#3d1a24;--track:#2b2f35;--line-working:#3a4a66;--line-merged:#2f6b45;
+    --inbox-line:#6a4a14;--inbox-code:#4a3512;--on-need:#fbbf24;--on-chip:#ffffff;--user-text:#f1f3f5;
+    --on-pri:#0e0f11;--pri-hover:#cfd3d8;--scrim:#00000099;--backdrop:#000000a6;--shadow:0 8px 24px #00000088}
   *{box-sizing:border-box}
   [hidden]{display:none !important}
   body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;height:100vh;overflow:hidden;display:flex;flex-direction:column}
@@ -51,6 +51,17 @@
   .view{flex:1;min-height:0;display:flex;flex-direction:column}
   .view[hidden]{display:none}
   #orbit{flex:1;min-height:0;width:100%;display:block}
+  #vCommand{position:relative}
+  #mesh3d{flex:1;min-height:0;position:relative;background:var(--bg);overflow:hidden;--mt:#aab3bf;--ms:#8b9097;--mh:#ffffff;--mo:#5a6068;--me:#e8e9eb;--mbb:#ffffff;--mbf:#0e0f11}
+  :root:not([data-theme="dark"]) #mesh3d{--mt:#4a4234;--ms:#7a6f5a;--mh:#1f1f1f;--mo:#a39a86;--me:#1f1f1f;--mbb:#1f1f1f;--mbf:#f5efe3}
+  #meshCv{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #meshLbl{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+  .mtag{position:absolute;left:0;top:0;font:500 13px ui-monospace,Consolas,monospace;color:var(--mt);text-align:center;white-space:nowrap;pointer-events:none;text-shadow:0 0 6px var(--bg)}
+  .mtag.sm{font-size:11px;color:var(--ms)}.mtag.sm.hot{color:var(--mh);font-weight:700}.mtag.sm.off{color:var(--mo)}
+  .mtag.empty{pointer-events:auto;cursor:pointer;color:var(--ms);line-height:1.6;font-size:13px}.mtag.empty b{color:var(--me);font-size:15px;font-weight:600}
+  .mhit{position:absolute;left:0;top:0;width:46px;height:46px;border-radius:50%;pointer-events:auto;cursor:pointer}.mhit.big{width:96px;height:96px}
+  .mbadge{position:absolute;left:0;top:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--mbb);color:var(--mbf);font:700 11px ui-monospace,Consolas,monospace;display:flex;align-items:center;justify-content:center;pointer-events:none;box-sizing:border-box}
+  #meshToggle{position:absolute;top:10px;right:12px;z-index:3;font-size:12px;padding:5px 10px;border-radius:7px}
   #stripwrap{height:210px;flex:none;border-top:1px solid var(--line);background:var(--panel)}
   #strip{width:100%;height:100%;display:block}
   #vHistory{overflow:auto}
@@ -284,6 +295,8 @@
     <div class="view" id="vAll" hidden></div>
     <div class="view" id="vCommand">
       <svg id="orbit"></svg>
+      <div id="mesh3d" hidden><canvas id="meshCv"></canvas><div id="meshLbl"></div></div>
+      <button id="meshToggle" hidden></button>
       <div id="stripwrap"><svg id="strip"></svg></div>
     </div>
     <div class="view" id="vBoard" hidden></div>
@@ -341,8 +354,8 @@
 const THEMES={
   light:{lanes:['#7a6f5a','#1d4ed8','#be185d','#15803d','#b45309','#7e22ce','#c2410c'],INK:'#2b2417',DIM:'#7a6f5a',PAPER:'#f5efe3',CARD:'#fffaf0',RING:'#d6c9ab',pm:'#a21caf',
     stat:{running:'#1d4ed8',waiting:'#d97706',done:'#15803d',idle:'#9a8f78'},label:{running:'#1d4ed8',waiting:'#b45309',done:'#15803d',idle:'#7a6f5a'}},
-  dark:{lanes:['#9a95c9','#60a5fa','#f472b6','#4ade80','#fbbf24','#c084fc','#fb923c'],INK:'#ece9ff',DIM:'#9a95c9',PAPER:'#14122b',CARD:'#1d1a3a',RING:'#3d3870',pm:'#d946ef',
-    stat:{running:'#60a5fa',waiting:'#f59e0b',done:'#4ade80',idle:'#7c78a8'},label:{running:'#60a5fa',waiting:'#fbbf24',done:'#4ade80',idle:'#9a95c9'}}};
+  dark:{lanes:['#8b9097','#60a5fa','#f472b6','#4ade80','#fbbf24','#c084fc','#fb923c'],INK:'#e8e9eb',DIM:'#8b9097',PAPER:'#0e0f11',CARD:'#16181b',RING:'#2f343b',pm:'#6b7280',
+    stat:{running:'#60a5fa',waiting:'#f59e0b',done:'#4ade80',idle:'#6b7280'},label:{running:'#60a5fa',waiting:'#fbbf24',done:'#4ade80',idle:'#8b9097'}}};
 let LANE_COLOR,INK,DIM,PAPER,CARD,RING,STAT_COL,STAT_LABEL;
 const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c:'#0d9488',l:'D'},pm:{c:'#a21caf',l:'PM'}};
 function setThemeVars(t){const T=THEMES[t==='dark'?'dark':'light'];LANE_COLOR=T.lanes;INK=T.INK;DIM=T.DIM;PAPER=T.PAPER;CARD=T.CARD;RING=T.RING;STAT_COL=T.stat;STAT_LABEL=T.label;HARNESS.pm.c=T.pm}
@@ -507,8 +520,140 @@ function render(){
   renderPanel();
 }
 
-// Orbit: the PM in the middle, every agent as a satellite with a status ring.
+// ---------- Command view, 3D "Mesh" look: a breathing wire core (the PM) with the agents as points on dendrites ----------
+const MESH={ready:false,loading:false,failed:false,nodes:new Map(),dying:[],pulse:0,raf:0,mx:0,my:0,dist:10};
+function meshWanted(){try{if(localStorage.getItem('ag-3d')==='0')return false}catch{}return !(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)}
+function meshLoad(){
+  if(MESH.loading||MESH.failed||MESH.ready)return;MESH.loading=true;
+  const s=document.createElement('script');s.src='/vendor/three.min.js';
+  s.onload=()=>{try{meshInit();MESH.ready=true}catch(e){console.warn('3D view unavailable:',e);MESH.failed=true}MESH.loading=false;render()};
+  s.onerror=()=>{MESH.failed=true;MESH.loading=false;render()};
+  document.head.appendChild(s);
+}
+// Dark mode: white wire and signals on graphite. Light mode: charcoal ink on paper, plum signals.
+function meshApplyTheme(){
+  const M=MESH,T=M.T,dark=document.documentElement.getAttribute('data-theme')==='dark';if(!T||M.dark===dark)return;M.dark=dark;
+  const bg=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()||(dark?'#0e0f11':'#f5efe3');
+  const P=M.P=dark?{add:true,wire:0xaab8cc,wireOp:.28,pts:0xffffff,ptsSize:.045,core:0xffffff,coreOp:.55,dot:0xffffff,idle:0x6b7280,halo:0xffffff,line:0x9fb4d0,pulse:0xffffff,sub:0xffffff,h0:.5,h1:.5,hIdle:.25}
+    :{add:false,wire:0x1f1f1f,wireOp:.35,pts:0x1f1f1f,ptsSize:.05,core:0x1f1f1f,coreOp:.2,dot:0x1f1f1f,idle:0xa39a86,halo:0x1f1f1f,line:0x1f1f1f,pulse:0xa21caf,sub:0x1f1f1f,h0:.22,h1:.28,hIdle:.12};
+  M.sc.background=new T.Color(bg);
+  M.wireM.color.set(P.wire);M.wireM.opacity=P.wireOp;M.ptsM.color.set(P.pts);M.ptsM.size=P.ptsSize;
+  const cm=M.core.material;cm.color.set(P.core);cm.opacity=P.coreOp;cm.blending=P.add?T.AdditiveBlending:T.NormalBlending;cm.needsUpdate=true;
+  M.nodes.forEach(meshStyleNode);
+}
+function meshStyleNode(n){
+  const M=MESH,P=M.P,T=M.T,bl=P.add?T.AdditiveBlending:T.NormalBlending;
+  n.dot.material.color.set(P.dot);
+  [n.halo.material,n.pul.material,n.subs.material].forEach(m=>{m.blending=bl;m.needsUpdate=true});
+  n.halo.material.color.set(P.halo);n.pul.material.color.set(P.pulse);n.subs.material.color.set(P.sub);
+  n.lines.forEach(l=>l.material.color.set(P.line));
+}
+function meshPos(T,slot){
+  const base=[[-4.1,1.4,.5],[3.9,1.9,-1],[-2.7,-2,1.5],[3.1,-1.7,1.6]];
+  if(slot<4)return new T.Vector3(...base[slot]);
+  const a=(slot-4)*2.4+.6,r=4.6+((slot-4)%3)*.5;return new T.Vector3(Math.cos(a)*r*.95,Math.sin(a*1.7)*1.8,Math.sin(a)*r*.5)}
+function meshInit(){
+  const T=window.THREE,wrap=$('#mesh3d'),cv=$('#meshCv'),M=MESH;M.T=T;
+  const r=new T.WebGLRenderer({canvas:cv,antialias:true});r.setPixelRatio(Math.min(devicePixelRatio,2));
+  const sc=new T.Scene();
+  const cam=new T.PerspectiveCamera(50,2,.1,200),grp=new T.Group();sc.add(grp);
+  const tex=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new T.CanvasTexture(c)})();
+  M.glow=(col,s,op)=>{const m=new T.Sprite(new T.SpriteMaterial({map:tex,color:col,blending:T.AdditiveBlending,transparent:true,opacity:op===undefined?1:op,depthWrite:false}));m.scale.set(s,s,1);return m};
+  M.pulses=(n,size,color)=>{const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(new Float32Array(n*3),3));
+    const p=new T.Points(g,new T.PointsMaterial({map:tex,size,color,transparent:true,blending:T.AdditiveBlending,depthWrite:false}));p.frustumCulled=false;return p};
+  const geo=new T.IcosahedronGeometry(1.3,2);
+  const wireM=new T.MeshBasicMaterial({color:0xaab8cc,wireframe:true,transparent:true,opacity:.28}),ptsM=new T.PointsMaterial({color:0xffffff,size:.045,transparent:true,opacity:.9});
+  grp.add(new T.Mesh(geo,wireM));grp.add(new T.Points(geo,ptsM));
+  const core=M.glow(0xffffff,3.2,.55);grp.add(core);
+  Object.assign(M,{r,sc,cam,grp,geo,base:geo.attributes.position.array.slice(),core,wireM,ptsM,clk:new T.Clock(),wrap,lbl:$('#meshLbl'),dark:null});
+  meshApplyTheme();
+  M.coreHit=document.createElement('div');M.coreHit.className='mhit big';M.coreHit.onclick=()=>{if(PANEL!==PM)openPanel(PM)};M.lbl.appendChild(M.coreHit);
+  M.pmTag=document.createElement('div');M.pmTag.className='mtag';M.lbl.appendChild(M.pmTag);
+  M.badge=document.createElement('div');M.badge.className='mbadge';M.lbl.appendChild(M.badge);
+  M.empty=document.createElement('div');M.empty.className='mtag empty';M.empty.innerHTML='<b>No team yet.</b><br>Tell the PM what you want built and it will bring in the agents.';M.empty.onclick=()=>{if(PANEL!==PM)openPanel(PM);else $('#chatIn').focus()};M.lbl.appendChild(M.empty);
+  new ResizeObserver(()=>{const w=wrap.clientWidth,h=wrap.clientHeight;if(!w||!h)return;r.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();M.dist=Math.max(10,11.6/cam.aspect)}).observe(wrap);
+  wrap.addEventListener('pointermove',e=>{const b=wrap.getBoundingClientRect();M.mx=(e.clientX-b.left)/b.width*2-1;M.my=(e.clientY-b.top)/b.height*2-1});
+  wrap.addEventListener('pointerleave',()=>{M.mx=M.my=0});
+  document.addEventListener('visibilitychange',meshStart);
+}
+function meshMakeNode(br,slot){
+  const M=MESH,T=M.T,pos=meshPos(T,slot),rnd=()=>Math.random()*2-1;
+  const dot=new T.Mesh(new T.SphereGeometry(.13,16,16),new T.MeshBasicMaterial({color:0xffffff}));dot.position.copy(pos);
+  const halo=M.glow(0xffffff,1.1,.7);halo.position.copy(pos);
+  const curves=[],lines=[];
+  for(let k=0;k<5;k++){const dir=pos.clone().normalize().add(new T.Vector3(rnd()*.7,rnd()*.7,rnd()*.7)).normalize().multiplyScalar(1.35);
+    const mid=pos.clone().lerp(dir,.5).add(new T.Vector3(rnd(),rnd(),rnd()));const cu=new T.QuadraticBezierCurve3(pos.clone(),mid,dir);curves.push(cu);
+    lines.push(new T.Line(new T.BufferGeometry().setFromPoints(cu.getPoints(32)),new T.LineBasicMaterial({color:0x9fb4d0,transparent:true,opacity:.3})))}
+  const pul=M.pulses(10,.3,0x8fd3ff),subs=M.pulses(6,.1,0xffffff);
+  M.grp.add(dot,halo,pul,subs,...lines);
+  const tag=document.createElement('div');tag.className='mtag';const sub=document.createElement('div');sub.className='mtag sm';const hit=document.createElement('div');hit.className='mhit';
+  M.lbl.append(tag,sub,hit);
+  const node={br,slot,pos,dot,halo,curves,lines,pul,subs,ph:[...Array(10)].map((_,k)=>k/10),fly:-1,boost:0,sig:'',p:.4,st:'running',subsN:0,tag,sub,hit,tx:'',sx:''};
+  meshStyleNode(node);return node;
+}
+function meshFree(n){const M=MESH;M.grp.remove(n.dot,n.halo,n.pul,n.subs,...n.lines);[n.dot,n.pul,n.subs,...n.lines].forEach(o=>{o.geometry.dispose();o.material.dispose()});n.halo.material.dispose();n.tag.remove();n.sub.remove();n.hit.remove()}
+function meshSync(){
+  const M=MESH;if(!M.ready||!S)return;
+  const ags=S.worktrees.filter(w=>w.agent),seen=new Set(),used=new Set([...M.nodes.values()].map(n=>n.slot));
+  ags.forEach(w=>{seen.add(w.br);let n=M.nodes.get(w.br);
+    if(!n){let slot=0;while(used.has(slot))slot++;used.add(slot);n=meshMakeNode(w.br,slot);M.nodes.set(w.br,n)}
+    const a=w.agent,sig=(a.log?.length||0)+':'+(a.touched||0);
+    if(n.sig&&sig!==n.sig&&a.status==='running')n.boost=1.4;
+    n.sig=sig;n.st=a.status;n.p=Math.min(.95,.3+(a.touched||0)*.08);n.subsN=(a.subs||[]).length;
+    const nm=w.br.length>22?w.br.slice(0,21)+'…':w.br,run=subCount(a,'running');
+    const sx=STAT_TXT_SHORT[a.status]+reviewTag(a)+(n.subsN?` · ${run?run+' helper'+(run>1?'s':'')+' working':n.subsN+' helper'+(n.subsN>1?'s':'')}`:'');
+    if(n.tx!==nm){n.tx=nm;n.tag.textContent=nm}
+    if(n.sx!==sx){n.sx=sx;n.sub.textContent=sx}
+    n.sub.classList.toggle('hot',a.status==='waiting');n.sub.classList.toggle('off',a.status==='idle');
+    n.hit.title=`${w.br}\n${a.task||''}`;n.hit.onclick=e=>{e.stopPropagation();openPanel(w.br)};n.hit.oncontextmenu=e=>openBranchMenu(e,w.br)});
+  for(const [br,n] of [...M.nodes]) if(!seen.has(br)){M.nodes.delete(br);n.fly=0;M.dying.push(n);n.tag.remove();n.sub.remove();n.hit.remove();M.pulse=Math.max(M.pulse,1.2)} // merged or removed: it flows into the PM
+  const need=needCount(),run=S.pm?.status==='running';
+  M.pmRun=run;M.pmTag.textContent=run?'PM is thinking…':'Talk to the PM';
+  M.badge.textContent=need||'';M.badge.style.display=need?'':'none';
+  M.empty.style.display=ags.length?'none':'';
+  M.coreHit.title='Talk to the PM';
+}
+function meshStart(){const M=MESH;if(M.ready&&!M.raf&&!document.hidden)M.raf=requestAnimationFrame(meshFrame)}
+function meshStop(){if(MESH.raf){cancelAnimationFrame(MESH.raf);MESH.raf=0}}
+function meshFrame(){
+  const M=MESH;M.raf=0;if(!M.ready||document.hidden||$('#vCommand').hidden||$('#mesh3d').hidden)return;
+  M.raf=requestAnimationFrame(meshFrame);
+  const T=M.T,dt=Math.min(M.clk.getDelta(),.05),t=M.clk.elapsedTime,pa=M.geo.attributes.position,base=M.base,nodes=[...M.nodes.values()];
+  const actOf=n=>n.st==='running'?.3+.7*n.p:n.st==='done'?.12:n.st==='waiting'?.02:0;
+  let a=nodes.length?nodes.reduce((s,n)=>s+actOf(n),0)/nodes.length:0;if(M.pmRun)a=Math.min(1,a+.35);
+  const amp=.06+a*.22+M.pulse*.2;M.pulse*=.94;
+  for(let i=0;i<pa.count;i++){const x=base[i*3],y=base[i*3+1],z=base[i*3+2],l=Math.hypot(x,y,z),d=Math.sin(x*3+t*1.4)*Math.sin(y*2.6+t*1.1)*Math.sin(z*3.1-t*1.2),k=1+d*amp/l*1.6;pa.setXYZ(i,x*k,y*k,z*k)}
+  pa.needsUpdate=true;M.core.scale.setScalar(3.2+a*1.2+M.pulse*2);M.grp.rotation.y=Math.sin(t*.12)*.35;
+  const tgt=new T.Vector3(M.mx*1.1,.4-M.my*.6,M.dist);M.cam.position.lerp(tgt,.08);M.cam.lookAt(0,0,0);
+  nodes.forEach(n=>{const sp=n.st==='running'?.35+n.p*.5:n.st==='done'?.1:0;n.boost*=.97;const pp=n.pul.geometry.attributes.position;
+    n.ph.forEach((f,k)=>{n.ph[k]=(f+dt*(sp+n.boost))%1;const c=n.curves[k%5].getPoint(n.ph[k]);pp.setXYZ(k,c.x,c.y,c.z)});pp.needsUpdate=true;n.pul.visible=sp>0||n.boost>.02;
+    const op=n.st==='idle'?.12:n.st==='done'?.6:n.st==='waiting'?.5:.3;n.lines.forEach(l=>l.material.opacity=op);
+    const sw=n.st==='waiting'?.5+.5*Math.sin(t*5):0;n.halo.scale.setScalar(n.st==='idle'?.7:1.1+sw*1.1+(n.st==='done'?.5:0)+n.boost*.6);n.halo.material.opacity=n.st==='idle'?M.P.hIdle:M.P.h0+sw*M.P.h1;
+    n.dot.material.color.set(n.st==='idle'?M.P.idle:M.P.dot);
+    const sg=n.subs.geometry.attributes.position,c=Math.min(6,n.subsN);for(let k=0;k<6;k++){const an=t*.9+k*1.05,r=.42+(k%2)*.12;sg.setXYZ(k,n.pos.x+Math.cos(an)*r,n.pos.y+Math.sin(an*.8)*.22,n.pos.z+Math.sin(an)*r)}sg.needsUpdate=true;n.subs.geometry.setDrawRange(0,c);n.subs.visible=c>0});
+  for(let i=M.dying.length-1;i>=0;i--){const n=M.dying[i];n.fly=Math.min(1,n.fly+dt*.8);const f=n.fly<.5?2*n.fly*n.fly:1-Math.pow(-2*n.fly+2,2)/2;
+    n.dot.position.lerpVectors(n.pos,new T.Vector3(),f);n.halo.position.copy(n.dot.position);n.lines.forEach(l=>l.material.opacity=.04);n.pul.visible=false;n.subs.visible=false;
+    if(n.fly>=1){meshFree(n);M.dying.splice(i,1)}}
+  M.grp.updateMatrixWorld(true);
+  const w=M.wrap.clientWidth,h=M.wrap.clientHeight,v=new T.Vector3();
+  const place=(el,p,dx,dy)=>{v.copy(p).applyMatrix4(M.grp.matrixWorld).project(M.cam);el.style.transform=`translate(${(v.x*.5+.5)*w+(dx||0)}px,${(-v.y*.5+.5)*h+(dy||0)}px) translate(-50%,-50%)`};
+  nodes.forEach(n=>{const p=n.dot.position;place(n.hit,p);place(n.tag,new T.Vector3(p.x,p.y+.6,p.z),0,-4);place(n.sub,new T.Vector3(p.x,p.y-.5,p.z),0,2)});
+  const o=new T.Vector3();place(M.coreHit,o);place(M.pmTag,new T.Vector3(0,-1.7,0));place(M.badge,new T.Vector3(.95,.95,0));
+  place(M.empty,new T.Vector3(0,-2.9,0));
+  M.r.render(M.sc,M.cam);
+}
+// The orbit view: the 3D Mesh look when available, the classic SVG orbit otherwise (or when chosen).
 function renderOrbit(){
+  const want=meshWanted()&&!MESH.failed,use=want&&MESH.ready;
+  if(want&&!MESH.ready)meshLoad();
+  $('#orbit').style.display=use?'none':'';$('#mesh3d').hidden=!use;
+  const tg=$('#meshToggle');tg.hidden=MESH.failed;tg.textContent=use?'Classic view':'3D view';
+  if(use){meshApplyTheme();meshSync();meshStart()}else{meshStop();renderOrbitSvg()}
+}
+
+$('#meshToggle').onclick=()=>{const on=meshWanted();try{localStorage.setItem('ag-3d',on?'0':'1')}catch{}render()};
+// Classic orbit: the PM in the middle, every agent as a satellite with a status ring.
+function renderOrbitSvg(){
   const svg=$('#orbit'),W=svg.clientWidth||600,H=svg.clientHeight||400;
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML='';
   const cx=W/2,cy=H/2-4,maxR=Math.max(120,Math.min(W/2-70,H/2-46));
@@ -633,11 +778,11 @@ function renderBoard(){
   const card=k=>{const H=HARNESS[k.agent]||{c:'#888',l:'?'},a=S.worktrees.find(w=>w.br===k.branch)?.agent;let body='';
     if(k.state==='todo'){const t=k.t;
       body=t.error?`<div class="cs" style="color:var(--danger)">${esc(t.error)}</div>`:t.approved?`<div class="cs">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</div>`
-        :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
+        :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):t.after.length?'<b style="color:var(--done)">Unblocked — ready now</b>':'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
     else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}${liveBits(a)}${helpersLine(a)?` · ${esc(helpersLine(a))}`:''}</div><div class="bar-run"><i></i></div>`;
     else if(k.state==='waiting')body=`<div class="cs" style="color:var(--wait)">Wants to: ${esc((a?.req?.text||'').slice(0,70))}</div>${a?.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}`;
     else if(k.state==='done')body=`<div class="cs">Finished. ${esc(reviewLine(a))}</div><div class="req"><button data-brev="${esc(k.branch)}">Review</button><button class="ok" data-bmerge="${esc(k.branch)}">Merge</button></div>`;
-    else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">Stopped${a?.error?' — '+esc(a.error.slice(0,60)):''}</div>`;
+    else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">Stopped${a?.error&&a.error!=='Stopped'?' — '+esc(a.error.slice(0,60)):''}</div><div class="req"><button class="ok" data-bresume="${esc(k.branch)}">Resume</button></div>`;
     else if(k.state==='merged')body=`<div class="cs" style="color:var(--done)">Merged into ${esc(S.main)}${k.hash?` · <code>${esc(k.hash)}</code>`:''}</div>`;
     return `<div class="card" ${a?`data-bopen="${esc(k.branch)}"`:''}><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(k.title)}</b></div><div class="cs"><code>${esc(k.branch)}</code>${k.agent?` · ${esc(agentLabel(k.agent))}`:""}</div>${body}</div>`};
   const col=(key,title)=>`<div class="col c-${key}"><h4><span>${title}</span><span>${cols[key].length}</span></h4>${cols[key].map(card).join('')||'<div class="note">Nothing here</div>'}</div>`;
@@ -648,6 +793,7 @@ function renderBoard(){
     <div class="bfoot"><span>${cols.working.length} working · ${cols.needs.length} need you · ${cols.planned.length} planned · ${cols.merged.length} merged</span><span class="sp"></span>${toStart.length?'<button class="ok" id="approveAll">Approve all planned</button>':''}</div>`;
   v.querySelectorAll('[data-bplan]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'pm_plan',entry:+b.dataset.bplan,block:+b.dataset.bb,task:b.dataset.bt})});
   v.querySelectorAll('[data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'})});
+  v.querySelectorAll('[data-bresume]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'resume',branch:b.dataset.bresume})});
   v.querySelectorAll('[data-bmerge]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'merge',branch:b.dataset.bmerge})});
   v.querySelectorAll('[data-brev]').forEach(b=>b.onclick=e=>{e.stopPropagation();PANEL=null;openPanel(b.dataset.brev);setTab('changes')});
   v.querySelectorAll('[data-bopen]').forEach(c=>c.onclick=()=>{if(PANEL!==c.dataset.bopen){PANEL=null;openPanel(c.dataset.bopen)}});
@@ -729,19 +875,19 @@ function reviewLine(a){const rv=a?.review;if(!rv)return 'No review yet.';if(rv.s
 function planHtml(e,bi,b){
   if(b.dismissed)return '<div class="note">Plan dismissed</div>';
   const anyTodo=b.tasks.some(t=>t.state==='todo'&&!t.approved);
-  return `<div class="plan"><div class="pth"><b>Proposed plan</b></div>${b.summary?`<div class="pm">${esc(b.summary)}</div>`:''}`+
+  return `<div class="plan"><div class="pth"><b>Proposed plan</b></div>${b.summary?`<div class="pm">${esc(b.summary)}</div>`:''}${b.output?`<div class="pm"><b>You'll get:</b> ${esc(b.output)}</div>`:''}${(b.warnings||[]).map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`+
     b.tasks.map(t=>{const H=HARNESS[t.agent]||{c:'#444',l:'?'};
       let act='';
       if(t.error)act=`<div class="warn">${esc(t.error)}</div>`;
       else if(t.state==='todo'&&!t.approved)act=`<button class="ok" data-plan="task" data-e="${e.id}" data-b="${bi}" data-t="${esc(t.id)}">${t.blocked?'Approve — starts when ready':'Start'}</button>`;
       else if(t.state==='todo')act=`<span class="pm">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</span>`;
-      return `<div class="pt"><div class="pth"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(t.title)}</b><span class="pill p-${t.state}">${TASK_STATE[t.state]||t.state}</span></div>
+      return `<div class="pt"><div class="pth"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(t.title)}</b><span class="pill p-${t.state}">${TASK_STATE[t.state]||t.state}</span>${t.state==='todo'&&t.after.length&&!t.blocked&&!t.approved?'<span class="pill p-done">Unblocked — ready</span>':''}</div>
         <div class="pm"><code>${esc(t.branch)}</code> · ${esc(agentLabel(t.agent))}${t.files.length?' · '+t.files.map(esc).join(', '):''}${t.after.length?' · after '+t.after.map(esc).join(', '):''}</div>${act}</div>`}).join('')+
     `<div class="req">${anyTodo?`<button class="ok" data-plan="all" data-e="${e.id}" data-b="${bi}">Approve &amp; start all</button>`:''}<button data-plan="dismiss" data-e="${e.id}" data-b="${bi}">Dismiss</button></div></div>`}
 function actionsHtml(e,bi,b){
   const open=b.items.some(i=>i.status==='proposed');
   return `<div class="plan"><div class="pth"><b>Proposed actions</b></div>`+b.items.map((it,i)=>{
-    const label=it.do==='review'?`Ask <b>${it.agent?esc(agentLabel(it.agent)):'another agent'}</b> to review <code>${esc(it.branch)}</code>`:it.do==='merge'?`Merge <code>${esc(it.branch)}</code> into ${esc(S.main)}`:it.do==='stop'?`Stop <code>${esc(it.branch)}</code>`:`Tell <code>${esc(it.branch)}</code>: “${esc(it.text)}”`;
+    const label=it.do==='review'?`Ask <b>${it.agent?esc(agentLabel(it.agent)):'another agent'}</b> to review <code>${esc(it.branch)}</code>`:it.do==='merge'?`Merge <code>${esc(it.branch)}</code> into ${esc(S.main)}`:it.do==='stop'?`Stop <code>${esc(it.branch)}</code>`:it.do==='resume'?`Resume <code>${esc(it.branch)}</code>${it.text?`: “${esc(it.text)}”`:''}`:it.do==='resolve'?`Mark review comments on <code>${esc(it.branch)}</code> as fixed`:`Tell <code>${esc(it.branch)}</code>: “${esc(it.text)}”`;
     return `<div class="pt"><div>${label}</div>${it.why?`<div class="pm">${esc(it.why)}</div>`:''}
       ${it.status==='proposed'?`<div class="req"><button class="ok" data-act="one" data-e="${e.id}" data-b="${bi}" data-i="${i}">Approve</button><button data-act="skip" data-e="${e.id}" data-b="${bi}" data-i="${i}">Skip</button></div>`
         :`<span class="res ${it.status==='done'?'allowed':it.status==='error'?'denied':''}">${it.status==='done'?'✓ Done':it.status==='skipped'?'Skipped':'✕ '+esc(it.note)}</span>`}</div>`}).join('')+
@@ -799,8 +945,8 @@ function reviewHtml(a,d){
   return `<div class="rv ${good?'rv-ok':''}"><div class="pth"><b>Second opinion · ${esc(agentLabel(rv.reviewer))}</b><span class="pill ${good?'p-done':'p-waiting'}">${good?'Looks good':'Changes suggested'}</span></div>
     <div class="pm">${esc(rv.summary)}</div>${stale?'<div class="pm" style="color:var(--wait)">The agent changed things after this review. Consider a re-review.</div>':''}
     ${rv.comments.map(c=>`<div class="rc ${c.status==='open'?'':'rcd'}"><span class="sev sv-${c.sev}">${esc(c.sev)}</span>${c.file?`<code>${esc(c.file)}${c.line?':'+c.line:''}</code> `:''}${esc(c.text)}
-      ${c.status==='open'?`<button class="rx" data-rvc="${c.id}" title="Dismiss this comment">dismiss</button>`:`<span class="pm"> — ${c.status==='sent'?'sent to the author':'dismissed'}</span>`}</div>`).join('')||'<div class="pm">No comments.</div>'}
-    <div class="req">${open.length?`<button class="ok" data-rv="send">Send ${open.length} comment${open.length>1?'s':''} to ${esc(agentLabel(a.h))}</button><button data-rv="dismissall">Dismiss all</button>`:''}${sel}<button data-rv="ask">Re-review</button></div></div>`}
+      ${c.status==='open'?`<button class="rx" data-rvc="${c.id}" title="Dismiss this comment">dismiss</button>`:`<span class="pm"> — ${c.status==='sent'?'sent to the author':c.status==='fixed'?'marked fixed':'dismissed'}</span>`}</div>`).join('')||'<div class="pm">No comments.</div>'}
+    <div class="req">${open.length?`<button class="ok" data-rv="send">Send ${open.length} comment${open.length>1?'s':''} to ${esc(agentLabel(a.h))}</button><button data-rv="fixedall" title="The author already fixed these">Mark fixed</button><button data-rv="dismissall">Dismiss all</button>`:''}${sel}<button data-rv="ask">Re-review</button></div></div>`}
 
 function changesHtml(){
   const d=CH[PANEL];if(!d)return '<div class="note">Loading changes…</div>';
@@ -826,15 +972,16 @@ function renderPanel(){
   if(!a){PANEL=null;p.hidden=true;toast('That agent session has ended');return}
   p.hidden=false;
   const H=HARNESS[a.h]||{c:'#444',l:'?'},d=CH[PANEL];
-  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${isPm?'PM — your project manager':esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${isPm&&a.status==='done'?'Ready':STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${!isPm&&S.pm?'<button id="ptopm">← PM</button>':''}${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
+  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${isPm?'PM — your project manager':esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${isPm&&a.status==='done'?'Ready':STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${!isPm&&S.pm?'<button id="ptopm">← PM</button>':''}${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}${a.status==='idle'&&!isPm?'<button id="presume" class="ok">Resume</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
     ${isPm?`<div class="ptask">${PM_INTRO}</div>${teamStrip()}`:`<div class="ptask">“${esc(a.prompt)}”</div>
     <div class="tabs"><button class="${TAB==='chat'?'on':''}" data-tab="chat">Conversation</button><button class="${TAB==='changes'?'on':''}" data-tab="changes">Changes${d&&!d.error?' · '+d.files.length:''}</button></div>`}`;
   $('#pclose').onclick=closePanel;
   const tp=$('#ptopm');if(tp)tp.onclick=()=>{PANEL=null;openPanel(PM)};
   $('#ph').querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>{PANEL=null;openPanel(b.dataset.goto)});
   const st=$('#pstop');if(st)st.onclick=()=>{
-    if(!isPm&&!confirm(`Stop ${PANEL}?\n\nA stopped agent can't be restarted — you would need a new branch and a new task. Work already committed stays on the branch; anything unsaved in its conversation is lost.`))return;
+    if(!isPm&&!confirm(`Stop ${PANEL}?\n\nYou can resume it later: its branch, files and conversation are kept.`))return;
     send({type:'stop',branch:PANEL})};
+  const rs=$('#presume');if(rs)rs.onclick=()=>{send({type:'resume',branch:PANEL});FORCE_BOTTOM=true};
   $('#ph').querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 
   const pb=$('#pb'),near=pb.scrollHeight-pb.scrollTop-pb.clientHeight<80,top=pb.scrollTop;
@@ -848,6 +995,7 @@ function renderPanel(){
   pb.querySelectorAll('[data-rv]').forEach(b=>b.onclick=()=>{const k=b.dataset.rv;
     if(k==='ask')send({type:'review',branch:PANEL,reviewer:$('#rvSel')?.value});
     else if(k==='send')send({type:'review_send',branch:PANEL});
+    else if(k==='fixedall')send({type:'review_fixed',branch:PANEL});
     else if(k==='dismissall')send({type:'review_dismiss',branch:PANEL})});
   pb.querySelectorAll('[data-fix]').forEach(b=>b.onclick=()=>{const files=(CH[PANEL]?.conflicts||[]).join(', ');
     send({type:'send',branch:PANEL,text:`The ${S.main} branch now has changes that conflict with yours in: ${files}. Please run "git merge ${S.main}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary of what you did.`});FORCE_BOTTOM=true;setTab('chat')});
@@ -867,7 +1015,7 @@ function renderPanel(){
   const ci=$('#chatIn'),dead=a.status==='idle'&&!isPm; // a stopped PM simply restarts on the next message
   $('#composer').style.display=TAB==='chat'?'':'none';
   ci.disabled=dead;$('#chatSend').disabled=dead;
-  ci.placeholder=isPm?(wide()?'Tell the PM what you want built…  (Enter to send)':'Tell the PM what you want…'):dead?'This agent has stopped':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
+  ci.placeholder=isPm?(wide()?'Tell the PM what you want built…  (Enter to send)':'Tell the PM what you want…'):dead?'This agent is stopped — press Resume to continue it':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
 }
 function sendChat(){const ci=$('#chatIn'),t=ci.value.trim();if(!t||!PANEL)return;
   send({type:'send',branch:PANEL,text:t});ci.value='';ci.style.height='';FORCE_BOTTOM=true}
@@ -917,7 +1065,7 @@ function showLegend(on){const L=$('#legend');L.hidden=!on;if(on){L.innerHTML=leg
 $('#legendBtn').onclick=e=>{e.stopPropagation();showLegend($('#legend').hidden)};
 addEventListener('click',e=>{if(!$('#legend').hidden&&!e.target.closest('#legend'))showLegend(false)});
 
-// ---------- theme: Warm paper (light) and Twilight (dark) ----------
+// ---------- theme: Warm paper (light) and Graphite (dark) ----------
 function applyTheme(t,save){
   document.documentElement.setAttribute('data-theme',t);setThemeVars(t);
   if(save){try{localStorage.setItem('ag-theme',t)}catch{}}

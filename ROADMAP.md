@@ -31,8 +31,12 @@
 - Light/dark theme: Warm paper (light) and Twilight (dark), a toggle in the top bar, the choice is remembered,
   and until you choose it follows the system setting. All colors are theme variables.
 
+- Helpers (subagents): when a Claude or DeepSeek agent starts helper agents, each appears as a card in the agent's
+  chat and as a small dot beside the agent on the orbit, with live activity and a final report. A helper's risky
+  actions still ask the boss first (the request says which helper asked). Gemini has no helpers.
+
 ## Next (not built yet)
-1. **Subagents** — an agent can spawn helper agents, shown as small dots under the parent.
+- Nothing planned. Ideas below, or whatever real use shows is awkward.
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

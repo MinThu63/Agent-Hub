@@ -64,7 +64,7 @@ async function readState() {
   return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS() };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
-  prompt: a.prompt, log: a.log.slice(-300), review: a.review || null });
+  prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12) });
 // kinds: user | text | tool | ask | note
 let LOGSEQ = 0;
 const addLog = (a, text, kind = 'note') => {
@@ -82,6 +82,7 @@ const mkInbox = a => {
 async function finishTurn(a) {
   // SAFETY: the PM works in the main folder and is read-only — it must never auto-commit anything.
   if (a.pm) { a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Ready'; broadcast(); return; }
+  for (const s of a.subs || []) if (s.status === 'running') { s.status = 'done'; s.endedAt ||= Date.now(); } // helpers can't outlive the turn
   try { // commit leftover work so it shows on the graph
     if ((await git(['status', '--porcelain'], a.dir)).length) {
       await git(['add', '-A'], a.dir);
@@ -202,13 +203,14 @@ const toolLabel = (n, i) => ({
   Bash: `Run: ${i.command}`, Edit: `Edit ${i.file_path}`, Write: `Write ${i.file_path}`,
   Read: `Read ${i.file_path}`, MultiEdit: `Edit ${i.file_path}`,
   Glob: `Find ${i.pattern}`, Grep: `Search ${i.pattern}`,
+  Agent: `Helper: ${i.description || ''}`, Task: `Helper: ${i.description || ''}`,
 }[n] || n);
 
-// Ask the user (via the graph) to allow/deny an action. Resolves true/false.
-const askUser = (a, tool, text) => new Promise(resolve => {
+// Ask the user (via the graph) to allow/deny an action. Resolves true/false. `via` = the helper that asked, if any.
+const askUser = (a, tool, text, via = '') => new Promise(resolve => {
   const id = Math.random().toString(36).slice(2);
-  a.status = 'waiting'; a.task = text; a.req = { id, tool, text };
-  const entry = addLog(a, text, 'ask');
+  a.status = 'waiting'; a.task = text; a.req = { id, tool, text, via };
+  const entry = addLog(a, text, 'ask'); if (via) entry.via = via;
   pending.set(id, ok => {
     pending.delete(id); a.req = null; a.status = 'running';
     a.task = ok ? 'Running approved action' : 'Action denied';
@@ -240,7 +242,31 @@ function deepseekEnv() {
   });
 }
 
+// Helpers (subagents): Claude Code reports them as task_* events. They are tracked on the parent agent.
+function handleTaskEvent(a, m, calls) {
+  a.subs ||= [];
+  let s = a.subs.find(x => x.id === m.task_id);
+  if (m.subtype === 'task_started') {
+    if (s) return;
+    const call = calls.get(m.tool_use_id) || {};
+    s = { id: m.task_id, tuid: m.tool_use_id, name: m.subagent_type || call.type || 'helper', status: 'running', activity: 'Starting…', tools: 0, startedAt: Date.now(), summary: '',
+      task: String(m.description || call.description || 'Helper task').slice(0, 120) };
+    a.subs.push(s);
+    a.log.push({ id: ++LOGSEQ, t: Date.now(), kind: 'sub', text: s.task, sub: s.id });
+  } else if (!s) return;
+  else if (m.subtype === 'task_progress') { s.activity = String(m.description || s.activity).slice(0, 120); s.tools = m.usage?.tool_uses ?? s.tools; }
+  else if (m.subtype === 'task_updated') {
+    const st = m.patch?.status; if (st) s.status = st === 'completed' ? 'done' : st === 'running' ? 'running' : 'failed';
+    if (m.patch?.end_time) s.endedAt = m.patch.end_time;
+  } else if (m.subtype === 'task_notification') {
+    s.status = m.status === 'completed' ? 'done' : m.status ? 'failed' : s.status;
+    s.summary = String(m.summary || '').slice(0, 800); s.endedAt ||= Date.now();
+  }
+  broadcast();
+}
+
 async function runClaude(a) {
+  const calls = new Map(); // tool_use id of an Agent call -> {type, description}
   async function* inputs() {
     for (;;) { const t = await a.next(); if (t === null) return;
       yield { type: 'user', message: { role: 'user', content: t }, parent_tool_use_id: null }; }
@@ -255,14 +281,29 @@ async function runClaude(a) {
       ...(a.pm ? { tools: PM_TOOLS, systemPrompt: pmPrompt() } : {}),
       canUseTool: a.pm
         ? async (tool, input) => PM_TOOLS.includes(tool) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The PM is read-only.' }
-        : async (tool, input) => (await askUser(a, tool, toolLabel(tool, input)))
-          ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' },
+        : async (tool, input, opts) => {
+          // Starting a helper is harmless; whatever the helper then does still comes through here and asks you as usual.
+          if (tool === 'Agent' || tool === 'Task') return { behavior: 'allow', updatedInput: input };
+          const via = a.subs?.find(s => s.id === opts?.agentID)?.task || '';
+          return (await askUser(a, tool, toolLabel(tool, input), via))
+            ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' };
+        },
     },
   });
   for await (const m of q) {
+    if (m.type === 'system' && /^task_/.test(m.subtype || '')) { handleTaskEvent(a, m, calls); continue; }
+    if (m.type === 'assistant' && m.parent_tool_use_id) { // a helper's own step: shown on the helper, not as the parent's
+      const s = a.subs?.find(x => x.tuid === m.parent_tool_use_id);
+      if (s) for (const c of m.message?.content || []) if (c.type === 'tool_use') s.activity = toolLabel(c.name, c.input || {}).slice(0, 120);
+      broadcast(); continue;
+    }
     if (m.type === 'assistant') {
       for (const c of m.message?.content || []) {
-        if (c.type === 'tool_use') { a.task = toolLabel(c.name, c.input || {}); addLog(a, a.task, 'tool'); }
+        if (c.type === 'tool_use' && (c.name === 'Agent' || c.name === 'Task')) {
+          calls.set(c.id, { type: String(c.input?.subagent_type || 'helper'), description: String(c.input?.description || '').slice(0, 120) });
+          a.task = toolLabel(c.name, c.input || {}); // the helper itself gets its own card in the chat
+        }
+        else if (c.type === 'tool_use') { a.task = toolLabel(c.name, c.input || {}); addLog(a, a.task, 'tool'); }
         else if (c.type === 'text' && c.text.trim()) {
           a.task = c.text.replace(/\s+/g, ' ').trim().slice(0, 60);
           if (a.pm) ingestPmText(a, c.text.trim()); else addLog(a, c.text.trim(), 'text');
@@ -507,7 +548,7 @@ const pmPrompt = () => `You are the Project Manager (PM) of the git repository i
 
 How you work:
 1. When the boss gives a goal, look at the repo briefly (Read/Glob/Grep, only what you need). Ask at most one or two short questions only if truly essential; otherwise propose a plan.
-2. A plan has at most 6 small tasks. Tasks must touch DIFFERENT files so parallel workers never conflict. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly and prefer claude for tricky or architectural work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file.
+2. A plan has at most 6 small tasks. Tasks must touch DIFFERENT files so parallel workers never conflict. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly and prefer claude for tricky or architectural work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Claude and DeepSeek workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
 3. Emit the plan as ONE fenced block with language "plan", preceded by 2-3 plain sentences for the boss:
 \`\`\`plan
 {"summary":"...","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
@@ -593,7 +634,7 @@ async function statusText() {
     const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''}` }[a.status];
     const rv = a.review, issues = rv?.status === 'done' ? rv.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
     const review = !rv ? 'none' : rv.status === 'running' ? `running (${rv.reviewer})` : rv.status === 'error' ? 'failed' : rv.verdict === 'approve' && !issues ? `approved by ${rv.reviewer}` : `${issues} issue(s) open, reviewed by ${rv.reviewer}`;
-    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; ${conflicts.length ? `WOULD CONFLICT with ${MAIN} in ${conflicts.join(', ')}; ` : ''}doing: ${(a.task || '').slice(0, 100)}`);
+    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; ${a.subs?.length ? `helpers: ${a.subs.filter(s => s.status === 'running').length} working, ${a.subs.filter(s => s.status === 'done').length} done; ` : ''}${conflicts.length ? `WOULD CONFLICT with ${MAIN} in ${conflicts.join(', ')}; ` : ''}doing: ${(a.task || '').slice(0, 100)}`);
   }
   const names = [...fileSets.keys()], overlaps = [];
   for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {

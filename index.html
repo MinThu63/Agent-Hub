@@ -177,6 +177,12 @@
   .acard .ct{display:flex;gap:8px;align-items:center}.acard .ct b{flex:1;min-width:0;font-family:var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .acard .cs{color:var(--dim);font-size:12px;margin:4px 0;word-break:break-word}
   .pn2{font-size:11px;background:#d97706;color:#fff;border-radius:999px;padding:0 8px;font-weight:700}
+  /* helpers (subagents) */
+  .sub{border:1px dashed var(--line);background:var(--card);border-radius:10px;padding:8px 10px;margin:8px 0 8px 18px}
+  .sub .sdot{width:9px;height:9px;border-radius:50%;background:var(--run);flex:none}
+  .sub.sub-done .sdot{background:transparent;border:2px solid var(--done)}
+  .sub.sub-failed .sdot{background:var(--danger)}
+  .sub summary{outline:none}
   /* second opinion (review) */
   .rv{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px;margin:0 0 12px}
   .rv.rv-ok{border-color:var(--line-merged)}
@@ -436,7 +442,7 @@ function renderAll(){
     if(p.status!=='online'||!st)return `<div class="acol"><div class="ah"><b>${esc(p.name)}</b></div><div class="apath">${esc(p.path)}</div><div class="cs" style="${p.status==='offline'?'color:var(--danger)':''}">${p.status==='starting'?'Starting…':esc(p.error||'Not running')}</div></div>`;
     const ags=st.worktrees.filter(w=>w.agent),need=needCount(st),prop=proposalCount(st);
     const card=w=>{const a=w.agent,H=HARNESS[a.h]||{c:'#888',l:'?'};let line='',acts='';
-      if(a.status==='running')line=esc((a.task||'Working…').slice(0,70));
+      if(a.status==='running')line=esc((a.task||'Working…').slice(0,70))+(helpersLine(a)?` · ${helpersLine(a)}`:'');
       else if(a.status==='waiting'){line=`Wants to: ${esc((a.req?.text||'').slice(0,80))}`;acts=a.req?`<div class="req"><button class="ok" data-ra="${id}|${a.req.id}|1">Allow</button><button class="no" data-ra="${id}|${a.req.id}|0">Deny</button></div>`:''}
       else if(a.status==='done'){line=esc(reviewLine(a));acts=`<div class="req"><button data-aopen="${id}|${esc(w.br)}">Review</button><button class="ok" data-rmerge="${id}|${esc(w.br)}">Merge</button></div>`}
       else line=esc(a.error||'Stopped');
@@ -513,13 +519,22 @@ function renderOrbit(){
     if(st==='running'||st==='idle')ring.setAttribute('stroke-dasharray','6 5');
     if(st==='running')el('animateTransform',{attributeName:'transform',type:'rotate',from:`0 ${x} ${y}`,to:`360 ${x} ${y}`,dur:'7s',repeatCount:'indefinite'},ring);
     el('circle',{cx:x,cy:y,r:20,fill:H.c},g);
+    // helpers (subagents): small dots fanned out behind the agent, away from the PM
+    const subs=(a.subs||[]).slice(-6);
+    if(subs.length){const out=Math.atan2(y-cy,x-cx),n=subs.length;
+      subs.forEach((s,i)=>{const ang=out+(i-(n-1)/2)*0.42,hx=x+Math.cos(ang)*40,hy=y+Math.sin(ang)*40;
+        el('line',{x1:x,y1:y,x2:hx,y2:hy,stroke:H.c,'stroke-width':1,'stroke-opacity':.5},g);
+        const d=el('circle',{cx:hx,cy:hy,r:s.status==='running'?5.5:4.5,fill:s.status==='done'?PAPER:H.c,stroke:H.c,'stroke-width':s.status==='done'?2:1},g);
+        if(s.status==='running')el('animate',{attributeName:'r',values:'4;7;4',dur:'1.4s',repeatCount:'indefinite'},d);
+        if(s.status==='failed')d.setAttribute('stroke',STAT_COL.idle);
+        el('title',{},d).textContent=`Helper · ${s.name}: ${s.task}\n${s.status==='running'?s.activity:s.status}`})}
     el('text',{x,y:y+5,'text-anchor':'middle',fill:'#fff','font-weight':700,'font-size':15},g).textContent=H.l;
     if(st==='waiting'){el('circle',{cx:x+17,cy:y-17,r:8,fill:'#d97706',stroke:PAPER,'stroke-width':2},g);
       el('text',{x:x+17,y:y-13,'text-anchor':'middle',fill:'#451a03','font-weight':700,'font-size':12},g).textContent='!'}
     if(st==='done'){el('circle',{cx:x+17,cy:y-17,r:8,fill:'#15803d',stroke:PAPER,'stroke-width':2},g);
       el('polyline',{points:`${x+13},${y-17} ${x+16},${y-14} ${x+21},${y-20}`.replace(/\}/g,''),fill:'none',stroke:'#fff','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'},g)}
     el('text',{x,y:y+46,'text-anchor':'middle',fill:INK,'font-size':13,'font-weight':600},g).textContent=w.br.length>22?w.br.slice(0,21)+'…':w.br;
-    el('text',{x,y:y+62,'text-anchor':'middle',fill:STAT_LABEL[st],'font-size':12},g).textContent=STAT_TXT_SHORT[st]+reviewTag(a);
+    el('text',{x,y:y+62,'text-anchor':'middle',fill:STAT_LABEL[st],'font-size':12},g).textContent=STAT_TXT_SHORT[st]+reviewTag(a)+(a.subs?.length?` · ${subCount(a,'running')?subCount(a,'running')+' helper'+(subCount(a,'running')>1?'s':'')+' working':a.subs.length+' helper'+(a.subs.length>1?'s':'')}`:'');
     el('title',{},g).textContent=`${w.br}\n${a.task||''}`;
     g.onclick=e=>{e.stopPropagation();openPanel(w.br)};
     g.oncontextmenu=e=>openBranchMenu(e,w.br)});
@@ -599,7 +614,7 @@ function renderBoard(){
     if(k.state==='todo'){const t=k.t;
       body=t.error?`<div class="cs" style="color:var(--danger)">${esc(t.error)}</div>`:t.approved?`<div class="cs">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</div>`
         :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
-    else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}</div><div class="bar-run"><i></i></div>`;
+    else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}${helpersLine(a)?` · ${esc(helpersLine(a))}`:''}</div><div class="bar-run"><i></i></div>`;
     else if(k.state==='waiting')body=`<div class="cs" style="color:var(--wait)">Wants to: ${esc((a?.req?.text||'').slice(0,70))}</div>${a?.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}`;
     else if(k.state==='done')body=`<div class="cs">Finished. ${esc(reviewLine(a))}</div><div class="req"><button data-brev="${esc(k.branch)}">Review</button><button class="ok" data-bmerge="${esc(k.branch)}">Merge</button></div>`;
     else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">Stopped${a?.error?' — '+esc(a.error.slice(0,60)):''}</div>`;
@@ -670,6 +685,17 @@ const agentOf=b=>b===PM?(S?.pm||PM_STUB):S?.worktrees.find(w=>w.br===b)?.agent;
 const PM_INTRO='Your project manager. Tell it what you want built. It plans the work, runs the team, and reports back — you approve each step with a click.';
 const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:'Finished — ready to merge',merged:'Merged',stopped:'Stopped',removed:'Removed'};
 const agentLabel=h=>({claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'}[h]||h);
+// Helpers (subagents): small agents an agent starts for part of its task.
+const subCount=(a,st)=>(a?.subs||[]).filter(s=>s.status===st).length;
+function helpersLine(a){const n=(a?.subs||[]).length;if(!n)return '';const w=subCount(a,'running');
+  return w?`${w} helper${w>1?'s':''} working`:`${n} helper${n>1?'s':''} used`}
+function subCard(a,l){const s=(a.subs||[]).find(x=>x.id===l.sub);if(!s)return `<div class="note">Helper: ${esc(l.text)}</div>`;
+  const st=s.status==='running'?['p-running','Working']:s.status==='done'?['p-done','Done']:['p-stopped','Failed'];
+  return `<div class="sub sub-${s.status}"><div class="pth"><span class="sdot"></span><b>Helper · ${esc(s.name)}</b><span class="pill ${st[0]}">${st[1]}</span></div>
+    <div class="pm">${esc(s.task)}</div>
+    ${s.status==='running'?`<div class="pm">${esc(s.activity)}</div><div class="bar-run"><i></i></div>`:''}
+    ${s.tools?`<div class="pm">${s.tools} step${s.tools>1?'s':''} used</div>`:''}
+    ${s.summary?`<details><summary class="pm" style="cursor:pointer">Its report</summary><div class="pm" style="white-space:pre-wrap">${esc(s.summary)}</div></details>`:''}</div>`}
 const openIssues=a=>a?.review?.status==='done'?a.review.comments.filter(c=>c.status==='open'&&c.sev==='issue').length:0;
 function reviewTag(a){const rv=a?.review;if(!rv)return '';if(rv.status==='running')return ' · being reviewed';if(rv.status==='error')return ' · review failed';
   const n=openIssues(a);return n?` · ${n} issue${n>1?'s':''}`:' · reviewed ✓'}
@@ -696,7 +722,7 @@ function actionsHtml(e,bi,b){
         :`<span class="res ${it.status==='done'?'allowed':it.status==='error'?'denied':''}">${it.status==='done'?'✓ Done':it.status==='skipped'?'Skipped':'✕ '+esc(it.note)}</span>`}</div>`}).join('')+
     (open?`<div class="req"><button class="ok" data-act="all" data-e="${e.id}" data-b="${bi}">Approve all</button></div>`:'')+`</div>`}
 // Permission requests from the workers, shown in the PM chat so the boss only needs this one place.
-function teamAsks(){return S.worktrees.filter(w=>w.agent?.req).map(w=>`<div class="ask"><b>${esc(w.br)} (${esc(agentLabel(w.agent.h))}) wants to:</b><code>${esc(w.agent.req.text)}</code><div class="req"><button class="ok" data-r="${w.agent.req.id}" data-a="1">Allow</button><button class="no" data-r="${w.agent.req.id}" data-a="0">Deny</button></div></div>`).join('')}
+function teamAsks(){return S.worktrees.filter(w=>w.agent?.req).map(w=>`<div class="ask"><b>${esc(w.br)} (${esc(agentLabel(w.agent.h))}) wants to:</b>${w.agent.req.via?` <span class="pm">· for the helper “${esc(w.agent.req.via)}”</span>`:''}<code>${esc(w.agent.req.text)}</code><div class="req"><button class="ok" data-r="${w.agent.req.id}" data-a="1">Allow</button><button class="no" data-r="${w.agent.req.id}" data-a="0">Deny</button></div></div>`).join('')}
 function teamStrip(){const ws=S.worktrees.filter(w=>w.agent);
   return ws.length?`<div class="team">${ws.map(w=>`<button class="chip" data-goto="${esc(w.br)}"><i class="badge s-${SC[w.agent.status]}" style="margin:0"></i>${esc(w.br)}</button>`).join('')}</div>`:''}
 const STATUS_TXT={running:'Working…',waiting:'Waiting for you',done:'Finished — you can reply or review changes',idle:'Stopped'};
@@ -712,8 +738,9 @@ function chatHtml(a){
     if(l.kind==='user')return `<div class="b user">${esc(l.text)}</div>`;
     if(l.kind==='text')return (l.text?`<div class="b ag">${esc(l.text)}</div>`:'')+(l.blocks||[]).map((b,bi)=>b.type==='plan'?planHtml(l,bi,b):actionsHtml(l,bi,b)).join('');
     if(l.kind==='tool')return `<div class="tl">${esc(l.text)}</div>`;
+    if(l.kind==='sub')return subCard(a,l);
     if(l.kind==='ask'){const live=!l.res&&a.req&&a.req.text===l.text;
-      return `<div class="ask"><b>Asked permission</b><code>${esc(l.text)}</code>${live
+      return `<div class="ask"><b>Asked permission</b>${l.via?` <span class="pm">· for the helper “${esc(l.via)}”</span>`:''}<code>${esc(l.text)}</code>${live
         ?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div><div class="hint">or type a reply below to tell it what to do instead</div>`
         :`<span class="res ${l.res||''}">${l.res==='allowed'?'✓ Allowed':l.res==='denied'?'✕ Denied':'Not answered'}</span>`}</div>`}
     return `<div class="note">${esc(l.text)}</div>`}).join('');
@@ -847,6 +874,7 @@ function legendHtml(){
     <div class="lsec">Command screen</div>
     ${row(PM_ICON,'The PM, in the middle','The orange number is how many things wait for your approval. Click it to talk to the PM.')}
     <div class="lrow"><span>Click an agent to open its chat and changes. Right-click it for git actions.</span></div>
+    <div class="lrow"><span><b>Helpers:</b> the small dots fanned out behind an agent are its helpers (subagents), started by the agent for part of its task. A pulsing dot is working, a hollow one is done. Anything risky a helper wants to do still asks you first.</span></div>
     <div class="lrow"><span><b>Second opinion:</b> on a finished agent, open <i>Changes</i> and ask another agent to review it. Its comments appear next to the changed lines, and merging waits for open issues.</span></div>
     <div class="lsec">Project history</div>
     ${row(dotIcon(false),'A change','One saved change (a commit). Hover to read it, click to open it.')}

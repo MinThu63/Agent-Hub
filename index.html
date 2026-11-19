@@ -444,7 +444,7 @@ function renderAll(){
     if(p.status!=='online'||!st)return `<div class="acol"><div class="ah"><b>${esc(p.name)}</b></div><div class="apath">${esc(p.path)}</div><div class="cs" style="${p.status==='offline'?'color:var(--danger)':''}">${p.status==='starting'?'Starting…':esc(p.error||'Not running')}</div></div>`;
     const ags=st.worktrees.filter(w=>w.agent),need=needCount(st),prop=proposalCount(st);
     const card=w=>{const a=w.agent,H=HARNESS[a.h]||{c:'#888',l:'?'};let line='',acts='';
-      if(a.status==='running')line=esc((a.task||'Working…').slice(0,70))+(helpersLine(a)?` · ${helpersLine(a)}`:'');
+      if(a.status==='running')line=esc((a.task||'Working…').slice(0,70))+liveBits(a)+(helpersLine(a)?` · ${helpersLine(a)}`:'');
       else if(a.status==='waiting'){line=`Wants to: ${esc((a.req?.text||'').slice(0,80))}`;acts=a.req?`<div class="req"><button class="ok" data-ra="${id}|${a.req.id}|1">Allow</button><button class="no" data-ra="${id}|${a.req.id}|0">Deny</button></div>`:''}
       else if(a.status==='done'){line=esc(reviewLine(a));acts=`<div class="req"><button data-aopen="${id}|${esc(w.br)}">Review</button><button class="ok" data-rmerge="${id}|${esc(w.br)}">Merge</button></div>`}
       else line=esc(a.error||'Stopped');
@@ -621,6 +621,10 @@ function boardTasks(){
     b.tasks.forEach(t=>{inPlan.add(t.branch);if(t.state==='removed')return;out.push({plan:true,e,bi,t,branch:t.branch,title:t.title,agent:t.agent,state:t.state})})}));
   S.worktrees.forEach(w=>{if(!w.agent||inPlan.has(w.br))return;
     out.push({plan:false,branch:w.br,title:w.br,agent:w.agent.h,state:{running:'running',waiting:'waiting',done:'done',idle:'stopped'}[w.agent.status]})});
+  // Branches merged through the app stay visible (read from git history), even without an agent or a plan.
+  const have=new Set(out.filter(k=>k.state==='merged').map(k=>k.branch));
+  (S.merged||[]).forEach(m=>{if(have.has(m.branch)||S.worktrees.some(w=>w.br===m.branch&&w.agent))return;have.add(m.branch);
+    out.push({plan:false,branch:m.branch,title:m.branch,agent:'',state:'merged',hash:m.hash})});
   return out}
 const BOARD_COL={todo:'planned',running:'working',waiting:'needs',done:'needs',stopped:'needs',merged:'merged'};
 function renderBoard(){
@@ -630,12 +634,12 @@ function renderBoard(){
     if(k.state==='todo'){const t=k.t;
       body=t.error?`<div class="cs" style="color:var(--danger)">${esc(t.error)}</div>`:t.approved?`<div class="cs">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</div>`
         :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
-    else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}${helpersLine(a)?` · ${esc(helpersLine(a))}`:''}</div><div class="bar-run"><i></i></div>`;
+    else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}${liveBits(a)}${helpersLine(a)?` · ${esc(helpersLine(a))}`:''}</div><div class="bar-run"><i></i></div>`;
     else if(k.state==='waiting')body=`<div class="cs" style="color:var(--wait)">Wants to: ${esc((a?.req?.text||'').slice(0,70))}</div>${a?.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}`;
     else if(k.state==='done')body=`<div class="cs">Finished. ${esc(reviewLine(a))}</div><div class="req"><button data-brev="${esc(k.branch)}">Review</button><button class="ok" data-bmerge="${esc(k.branch)}">Merge</button></div>`;
     else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">Stopped${a?.error?' — '+esc(a.error.slice(0,60)):''}</div>`;
-    else if(k.state==='merged')body=`<div class="cs" style="color:var(--done)">Merged into ${esc(S.main)}</div>`;
-    return `<div class="card" ${a?`data-bopen="${esc(k.branch)}"`:''}><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(k.title)}</b></div><div class="cs"><code>${esc(k.branch)}</code> · ${esc(agentLabel(k.agent))}</div>${body}</div>`};
+    else if(k.state==='merged')body=`<div class="cs" style="color:var(--done)">Merged into ${esc(S.main)}${k.hash?` · <code>${esc(k.hash)}</code>`:''}</div>`;
+    return `<div class="card" ${a?`data-bopen="${esc(k.branch)}"`:''}><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(k.title)}</b></div><div class="cs"><code>${esc(k.branch)}</code>${k.agent?` · ${esc(agentLabel(k.agent))}`:""}</div>${body}</div>`};
   const col=(key,title)=>`<div class="col c-${key}"><h4><span>${title}</span><span>${cols[key].length}</span></h4>${cols[key].map(card).join('')||'<div class="note">Nothing here</div>'}</div>`;
   const toStart=tasks.filter(k=>k.plan&&k.state==='todo'&&!k.t.approved);
   const goal=S.pm?.log.filter(e=>e.kind==='user').slice(-1)[0]?.text;
@@ -703,6 +707,11 @@ const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:
 const agentLabel=h=>({claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'}[h]||h);
 // Helpers (subagents): small agents an agent starts for part of its task.
 const subCount=(a,st)=>(a?.subs||[]).filter(s=>s.status===st).length;
+// " · 4m · 3 files edited" so a slow agent can be told apart from a stuck one. Returns HTML; a ticker keeps the time fresh.
+const ago=ms=>{const s=Math.max(0,Math.round(ms/1000));return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m'};
+function liveBits(a){if(!a||a.status!=='running'||!a.since)return '';
+  return ` · <span class="lv" data-since="${a.since}">${ago(Date.now()-a.since)}</span>`+(a.touched?` · ${a.touched} file${a.touched>1?'s':''} edited`:'')}
+setInterval(()=>document.querySelectorAll('.lv[data-since]').forEach(e=>{e.textContent=ago(Date.now()-Number(e.dataset.since))}),5000);
 function helpersLine(a){const n=(a?.subs||[]).length;if(!n)return '';const w=subCount(a,'running');
   return w?`${w} helper${w>1?'s':''} working`:`${n} helper${n>1?'s':''} used`}
 function subCard(a,l){const s=(a.subs||[]).find(x=>x.id===l.sub);if(!s)return `<div class="note">Helper: ${esc(l.text)}</div>`;
@@ -823,7 +832,9 @@ function renderPanel(){
   $('#pclose').onclick=closePanel;
   const tp=$('#ptopm');if(tp)tp.onclick=()=>{PANEL=null;openPanel(PM)};
   $('#ph').querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>{PANEL=null;openPanel(b.dataset.goto)});
-  const st=$('#pstop');if(st)st.onclick=()=>send({type:'stop',branch:PANEL});
+  const st=$('#pstop');if(st)st.onclick=()=>{
+    if(!isPm&&!confirm(`Stop ${PANEL}?\n\nA stopped agent can't be restarted — you would need a new branch and a new task. Work already committed stays on the branch; anything unsaved in its conversation is lost.`))return;
+    send({type:'stop',branch:PANEL})};
   $('#ph').querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 
   const pb=$('#pb'),near=pb.scrollHeight-pb.scrollTop-pb.clientHeight<80,top=pb.scrollTop;

@@ -61,10 +61,30 @@ async function readState() {
     if (wt) dirty = (await git(['status', '--porcelain'], wt.path).catch(() => '')).split('\n').filter(Boolean).length;
     worktrees.push({ br: b, path: wt?.path, dirty, agent: a ? publicAgent(a) : null });
   }
-  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS() };
+  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: await mergedList() };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
-  prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12) });
+  prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12),
+  since: a.since || 0, touched: touchedFiles(a).length });
+// Files an agent has written or edited this session, taken from its activity log (shows progress before anything is committed).
+const touchedFiles = a => [...new Set(a.log.filter(l => l.kind === 'tool' && /^(Edit|Write) /.test(l.text)).map(l => l.text.replace(/^(Edit|Write) /, '')))];
+const fmtAge = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
+
+// Read-only shell commands that never need approval. Strict on purpose: one simple command, no shell
+// operators, no redirects, no substitution, and no git flags that can write files or run programs.
+const READONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'shortlog', 'cat-file', 'ls-tree', 'merge-base', 'name-rev']);
+const READONLY_PLAIN = new Set(['ls', 'dir', 'pwd', 'whoami', 'cat', 'head', 'tail', 'wc']);
+function isReadOnlyCommand(cmd) {
+  if (typeof cmd !== 'string' || cmd.length > 300 || /[;&|<>`$(){}\\\n\r"'*?!]/.test(cmd)) return false;
+  const [bin, ...args] = cmd.trim().split(/\s+/);
+  if (args.some(x => !/^[\w.\/@:^~=,+-]+$/.test(x) || /^(--output|-O|--ext-diff|--textconv|--open-files-in-pager|--exec|-c$|-C$)/.test(x))) return false;
+  if (READONLY_PLAIN.has(bin)) return true;
+  if (bin !== 'git') return false;
+  const sub = args[0] === '--no-pager' ? args[1] : args[0];
+  if (READONLY_GIT.has(sub)) return true;
+  if (sub === 'branch') return args.slice(1).every(x => /^(-a|-r|-v|-vv|--list|--show-current)$/.test(x));
+  return false;
+}
 // kinds: user | text | tool | ask | note
 let LOGSEQ = 0;
 const addLog = (a, text, kind = 'note') => {
@@ -90,12 +110,21 @@ async function finishTurn(a) {
       await git(['-c', `user.name=${who} Agent`, '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`], a.dir);
     }
   } catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); }
-  a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; broadcast();
+  a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; if (a.inbox.length) a.since = Date.now(); broadcast();
   const lastText = [...a.log].reverse().find(l => l.kind === 'text')?.text || '';
   pmEvent(a, 'finished its work', lastText.replace(/\s+/g, ' ').slice(0, 220));
 }
 
 const lines = s => s.split('\n').filter(Boolean);
+
+// Branches merged into main through this app, newest first. Read from git history, so it survives restarts
+// and still shows branches whose agent and worktree are long gone.
+async function mergedList(limit = 15) {
+  try {
+    const out = await git(['log', MAIN, '--first-parent', '--merges', '-n', String(limit), '--format=%h%x09%cI%x09%s']);
+    return lines(out).map(l => { const [hash, at, subj] = l.split('\t'); const m = /^merge: (.+) into /.exec(subj || ''); return m ? { branch: m[1], hash, at } : null; }).filter(Boolean);
+  } catch { return []; }
+}
 
 // Would merging this branch into main conflict? A dry run (git merge-tree) touches nothing; returns the conflicting files.
 async function conflictFiles(branch) {
@@ -284,6 +313,7 @@ async function runClaude(a) {
         : async (tool, input, opts) => {
           // Starting a helper is harmless; whatever the helper then does still comes through here and asks you as usual.
           if (tool === 'Agent' || tool === 'Task') return { behavior: 'allow', updatedInput: input };
+          if (tool === 'Bash' && isReadOnlyCommand(input?.command)) return { behavior: 'allow', updatedInput: input }; // harmless, don't interrupt
           const via = a.subs?.find(s => s.id === opts?.agentID)?.task || '';
           return (await askUser(a, tool, toolLabel(tool, input), via))
             ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' };
@@ -382,7 +412,7 @@ async function startAgent(branch, prompt, harness = 'claude', from) {
   const exists = (await git(['branch', '--list', branch])).length > 0;
   await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, from || MAIN]);
   const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, h: harness, log: [], ctl: new AbortController() };
-  mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt);
+  mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt); a.since = Date.now();
   agents.set(branch, a); broadcast();
 
   (async () => {
@@ -401,6 +431,7 @@ function sendToAgent(branch, raw) {
   if (a.status === 'idle') throw new Error(`${a.name} has stopped — start a new agent on a new branch`);
   if (a.req) pending.get(a.req.id)?.(false); // replying instead of approving = deny, then redirect
   a.lastPrompt = text; addLog(a, text, 'user');
+  if (a.status !== 'running') a.since = Date.now();
   a.status = 'running'; a.task = 'Thinking…'; a.push(text);
 }
 
@@ -554,7 +585,7 @@ How you work:
 {"summary":"...","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
 \`\`\`
 The boss approves it in the UI. Never say work has started until the status shows it.
-4. Every boss message and system event comes with an auto-generated <status> block listing the worker agents. Use only it for progress; never invent status. Report plainly: who is working, who needs the boss, who finished and which files changed.
+4. Every boss message and system event comes with an auto-generated <status> block listing the worker agents. Use only it for progress; never invent status. Report plainly: who is working, who needs the boss, who finished and which files changed. A branch counts as merged only if it appears under "Already merged" in the status; never assume a merge happened because a branch left the list. For working agents the status shows how long they have been working, when they last did something and which files they have edited so far; use that to say whether one looks stuck. Only propose merge for branches whose status says "merge: allowed".
 5. To propose actions, emit ONE fenced block with language "actions":
 \`\`\`actions
 {"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"review","branch":"feat/x","agent":"gemini","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."}]}
@@ -634,14 +665,23 @@ async function statusText() {
     const st = { running: 'working', waiting: `waiting for the boss to approve: ${a.req?.text || ''}`, done: 'finished', idle: `stopped${a.error ? ' (' + a.error + ')' : ''}` }[a.status];
     const rv = a.review, issues = rv?.status === 'done' ? rv.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
     const review = !rv ? 'none' : rv.status === 'running' ? `running (${rv.reviewer})` : rv.status === 'error' ? 'failed' : rv.verdict === 'approve' && !issues ? `approved by ${rv.reviewer}` : `${issues} issue(s) open, reviewed by ${rv.reviewer}`;
-    out.push(`- ${b} [${a.h}] ${st}; ${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; ${a.subs?.length ? `helpers: ${a.subs.filter(s => s.status === 'running').length} working, ${a.subs.filter(s => s.status === 'done').length} done; ` : ''}${conflicts.length ? `WOULD CONFLICT with ${MAIN} in ${conflicts.join(', ')}; ` : ''}doing: ${(a.task || '').slice(0, 100)}`);
+    let live = '';
+    if (a.status === 'running') {
+      const t = touchedFiles(a), last = [...a.log].reverse().find(l => l.kind === 'tool' || l.kind === 'text');
+      live = `working for ${fmtAge(Date.now() - (a.since || Date.now()))}, last activity ${last ? fmtAge(Date.now() - last.t) + ' ago' : 'none yet'}; edited so far (uncommitted): ${t.slice(0, 8).join(', ') || 'nothing yet'}; `;
+    }
+    let merge = '';
+    if (a.status === 'done') { try { const g = (await changesFor(b)).gate; merge = g.ok ? 'merge: allowed; ' : `merge: BLOCKED (${g.reason}); `; } catch {} }
+    out.push(`- ${b} [${a.h}] ${st}; ${live}${ahead} commit(s); files: ${files.join(', ') || 'none yet'}; review: ${review}; ${merge}${a.subs?.length ? `helpers: ${a.subs.filter(s => s.status === 'running').length} working, ${a.subs.filter(s => s.status === 'done').length} done; ` : ''}${conflicts.length ? `WOULD CONFLICT with ${MAIN} in ${conflicts.join(', ')}; ` : ''}doing: ${(a.task || '').slice(0, 100)}`);
   }
   const names = [...fileSets.keys()], overlaps = [];
   for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
     const shared = [...fileSets.get(names[i])].filter(f => fileSets.get(names[j]).has(f));
     if (shared.length) overlaps.push(`- ${names[i]} and ${names[j]} both change ${shared.join(', ')} (once one is merged, the other will conflict)`);
   }
-  return out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)';
+  const merged = await mergedList();
+  const mergedTxt = merged.length ? `\nAlready merged into ${MAIN} (confirmed from git, newest first):\n` + merged.map(m => `- ${m.branch} (${m.hash}, ${m.at.slice(0, 16).replace('T', ' ')})`).join('\n') : '';
+  return (out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)') + mergedTxt;
 }
 
 async function sendToPm(raw) {
@@ -688,7 +728,13 @@ function normalizeActions(d) {
   for (const x of (Array.isArray(d?.actions) ? d.actions : []).slice(0, 10)) {
     const act = ['merge', 'tell', 'stop', 'review'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
     if (!act || !BRANCH_RE.test(branch) || (act === 'tell' && !String(x.text || '').trim())) continue;
-    items.push({ do: act, branch, agent: WORKERS().includes(x.agent) ? x.agent : '', text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' });
+    const item = { do: act, branch, agent: WORKERS().includes(x.agent) ? x.agent : '', text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' };
+    // Reject what cannot work right now, up front, so the boss never approves something that is certain to fail.
+    const target = agents.get(branch);
+    if ((act === 'tell' || act === 'stop') && !target) { item.status = 'error'; item.note = 'No agent is running on that branch.'; }
+    else if (act === 'tell' && target.status === 'idle') { item.status = 'error'; item.note = `${target.name} has stopped and can't receive messages — start a new agent on a new branch.`; }
+    else if (act === 'stop' && target.status === 'idle') { item.status = 'error'; item.note = `${target.name} is already stopped.`; }
+    items.push(item);
   }
   return items.length ? { type: 'actions', items } : null;
 }

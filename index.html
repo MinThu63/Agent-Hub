@@ -139,6 +139,26 @@
   #legend .lrow span{color:var(--text)}#legend .lrow small{display:block;color:var(--dim);font-size:12px}
   #legend .sw{display:inline-block;width:22px;height:4px;border-radius:2px;margin-right:6px;vertical-align:middle}
   #legend .lfoot{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+  /* all agents (every project side by side) */
+  #vAll{overflow:auto}
+  .inbox{margin:14px 18px 0;padding:12px 14px;background:var(--t-wait);border:1px solid var(--ring-wait);border-radius:12px}
+  .inbox h3{font:600 16px var(--serif);margin:0 0 6px;color:#7c3a06}
+  .inbox .irow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid #e9c98a}
+  .inbox .irow:first-of-type{border-top:0}
+  .inbox .irow code{font:12px monospace;background:#fff7e0;border-radius:6px;padding:1px 6px;word-break:break-all}
+  .inbox .iwho{font-weight:600}
+  .inbox.clear{background:var(--t-done);border-color:#9ccf9c}.inbox.clear h3{color:var(--done)}
+  .acols{display:flex;gap:14px;padding:14px 18px 18px;align-items:flex-start;overflow-x:auto}
+  .acol{flex:0 0 320px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
+  .acol.attn{border-color:var(--ring-wait)}
+  .acol .ah{display:flex;gap:8px;align-items:center}.acol .ah b{font:600 18px var(--serif);flex:1;min-width:0}
+  .acol .apath{font:11px monospace;color:var(--dim);word-break:break-all;margin-top:-4px}
+  .arow,.acard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:9px 10px;cursor:pointer}
+  .arow:hover,.acard:hover{border-color:var(--accent)}
+  .arow{display:flex;gap:8px;align-items:center}.arow b{font-family:var(--serif)}
+  .acard .ct{display:flex;gap:8px;align-items:center}.acard .ct b{flex:1;min-width:0;font-family:var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .acard .cs{color:var(--dim);font-size:12px;margin:4px 0;word-break:break-word}
+  .pn2{font-size:11px;background:#d97706;color:#fff;border-radius:999px;padding:0 8px;font-weight:700}
   /* second opinion (review) */
   .rv{border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px;margin:0 0 12px}
   .rv.rv-ok{border-color:#9ccf9c}
@@ -187,6 +207,7 @@
 <div id="body">
   <nav id="rail" aria-label="Views">
     <button class="nav" data-view="overview">Projects</button>
+    <button class="nav" data-view="all">All agents</button>
     <button class="nav" data-view="command">Command</button>
     <button class="nav" data-view="board">Board</button>
     <button class="nav" data-view="history">History</button>
@@ -199,6 +220,7 @@
   </nav>
   <main id="stage">
     <div class="view" id="vOverview" hidden></div>
+    <div class="view" id="vAll" hidden></div>
     <div class="view" id="vCommand">
       <svg id="orbit"></svg>
       <div id="stripwrap"><svg id="strip"></svg></div>
@@ -265,6 +287,7 @@ let PANEL=null, TAB='chat', FORCE_BOTTOM=false;
 let VIEW='command';
 try{VIEW=localStorage.getItem('ag-view')||'command'}catch{}
 const CH={}, EXP=new Set();
+const GLOBAL=['overview','all']; // views that span all projects (no single project is "open")
 
 const $=s=>document.querySelector(s);
 const NS='http://www.w3.org/2000/svg';
@@ -273,6 +296,7 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 const toast=(m,err)=>{const d=document.createElement('div');d.className='toast'+(err?' err':'');d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),err?6000:3500)};
 // Every message belongs to the project being viewed, except hub_* messages (add/remove project).
 const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(String(o.type).startsWith('hub_')?o:{...o,project:CUR}));
+const sendTo=(pid,o)=>ws&&ws.readyState===1&&ws.send(JSON.stringify({...o,project:pid})); // act in a project that isn't the open one
 const X=l=>36+l*34, ROW=40, TOP=24;
 
 function connect(){
@@ -285,9 +309,9 @@ function connect(){
     if(m.type==='hub_error'){const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
     const mine=!m.project||m.project===CUR;
     if(m.type==='state'){const p=PROJ[m.project];if(p)p.state=m.state;
-      if(!mine){renderTop();if(VIEW==='overview')render();return}
+      if(!mine){renderTop();if(GLOBAL.includes(VIEW))render();return}
       S=m.state;
-      if(!OPENED[CUR]&&VIEW!=='overview'){OPENED[CUR]=true;if(!PANEL){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
+      if(!OPENED[CUR]&&!GLOBAL.includes(VIEW)){OPENED[CUR]=true;if(!PANEL){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
       render();if(PANEL&&TAB==='changes')askChangesSoon()}
     else if(m.type==='menu'){if(mine&&m.rid===MENU_RID)showBranchMenu(m.data)}
     else if(m.type==='changes'){if(!mine)return;CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
@@ -304,15 +328,15 @@ function applyProjects(list){
 function selectProject(id){if(!PROJ[id])return;
   CUR=id;try{localStorage.setItem('ag-proj',id)}catch{}
   S=PROJ[id].state||null;PANEL=null;TAB='chat';Object.keys(CH).forEach(k=>delete CH[k]);EXP.clear();
-  if(VIEW==='overview')VIEW='command';
+  if(GLOBAL.includes(VIEW))VIEW='command';
   if(S){OPENED[id]=true;PANEL=PM;FORCE_BOTTOM=true} // switching to a project always brings up its PM chat
   render()}
 function renderTop(){
   const ids=Object.keys(PROJ);
   $('#projbar').innerHTML=ids.map(id=>{const p=PROJ[id],n=p.state?needCount(p.state):0;
-    return `<button class="pj ${id===CUR&&VIEW!=='overview'?'on':''} ${p.status!=='online'?'off':''}" data-pj="${id}" title="${esc(p.path)}">${esc(p.name)}${n?`<i class="pn">${n}</i>`:p.status==='starting'?'<i class="pz">starting…</i>':p.status!=='online'?'<i class="pz">offline</i>':''}</button>`}).join('')+
+    return `<button class="pj ${id===CUR&&!GLOBAL.includes(VIEW)?'on':''} ${p.status!=='online'?'off':''}" data-pj="${id}" title="${esc(p.path)}">${esc(p.name)}${n?`<i class="pn">${n}</i>`:p.status==='starting'?'<i class="pz">starting…</i>':p.status!=='online'?'<i class="pz">offline</i>':''}</button>`}).join('')+
     `<button class="pj add" id="pjAdd" title="Add a project">+ Project</button>`;
-  $('#projbar').querySelectorAll('[data-pj]').forEach(b=>b.onclick=()=>{if(b.dataset.pj===CUR&&VIEW!=='overview')return;if(VIEW==='overview')VIEW='command';selectProject(b.dataset.pj)});
+  $('#projbar').querySelectorAll('[data-pj]').forEach(b=>b.onclick=()=>{if(b.dataset.pj===CUR&&!GLOBAL.includes(VIEW))return;if(GLOBAL.includes(VIEW))VIEW='command';selectProject(b.dataset.pj)});
   $('#pjAdd').onclick=openProjDlg;
   const ac=$('#agentsChip'),nc=$('#needChip');
   if(S){const ags=S.worktrees.filter(w=>w.agent),need=needCount();
@@ -329,10 +353,44 @@ function renderOverview(){
     return `<div class="pcard ${p.id===CUR?'cur':''}" data-go="${p.id}"><div class="ct"><b>${esc(p.name)}</b><span class="sp"></span><button data-rm="${p.id}" title="Remove from Agent Graph (your files stay untouched)">×</button></div><div class="cs path">${esc(p.path)}</div>${body}</div>`};
   v.innerHTML=`<div class="bhead"><h3>Your projects</h3><p>${ids.length?'Each project has its own PM and its own team of agents. Pick one to work in it.':'Add your first project to get started.'}</p></div>
     <div class="pgrid">${ids.map(id=>card(PROJ[id])).join('')}<div class="pcard addcard" id="ovAdd"><b>+ Add a project</b><div class="cs">A folder that is a Git project with at least one commit.</div></div></div>`;
-  v.querySelectorAll('[data-go]').forEach(c=>c.onclick=e=>{if(e.target.closest('[data-rm]'))return;if(VIEW==='overview')VIEW='command';selectProject(c.dataset.go)});
+  v.querySelectorAll('[data-go]').forEach(c=>c.onclick=e=>{if(e.target.closest('[data-rm]'))return;if(GLOBAL.includes(VIEW))VIEW='command';selectProject(c.dataset.go)});
   v.querySelectorAll('[data-rm]').forEach(b=>b.onclick=e=>{e.stopPropagation();const p=PROJ[b.dataset.rm];
     if(confirm(`Remove “${p.name}” from Agent Graph?\n\nYour files and Git history are not touched. Any agents running in it will be stopped.`))send({type:'hub_remove',id:p.id})});
   $('#ovAdd').onclick=openProjDlg}
+// All agents: every project's team side by side, plus one inbox for everything waiting on the boss.
+function renderAll(){
+  const v=$('#vAll'),nOf=id=>PROJ[id].state?needCount(PROJ[id].state):0;
+  const ids=Object.keys(PROJ).sort((a,b)=>nOf(b)-nOf(a)||PROJ[a].name.localeCompare(PROJ[b].name));
+  const asks=[],props=[];
+  ids.forEach(id=>{const p=PROJ[id],st=p.state;if(!st)return;
+    st.worktrees.forEach(w=>{if(w.agent?.req)asks.push({id,pname:p.name,br:w.br,a:w.agent})});
+    const n=proposalCount(st);if(n)props.push({id,pname:p.name,n})});
+  const total=asks.length+props.reduce((s,x)=>s+x.n,0);
+  const inbox=total?`<div class="inbox"><h3>Waiting for you · ${total}</h3>`+
+      asks.map(x=>`<div class="irow"><span class="iwho">${esc(x.pname)} · ${esc(x.br)}</span><span>(${esc(agentLabel(x.a.h))}) wants to</span><code>${esc(x.a.req.text.slice(0,120))}</code><button class="ok" data-ra="${x.id}|${x.a.req.id}|1">Allow</button><button class="no" data-ra="${x.id}|${x.a.req.id}|0">Deny</button></div>`).join('')+
+      props.map(x=>`<div class="irow"><span class="iwho">${esc(x.pname)}</span><span>The PM has ${x.n} proposal${x.n>1?'s':''} for you</span><button data-pmopen="${x.id}">Open the PM</button></div>`).join('')+`</div>`
+    :`<div class="inbox clear"><h3>Nothing is waiting for you</h3><div class="pm">Every agent is working, finished, or idle. Approvals from any project will show up here.</div></div>`;
+  const col=id=>{const p=PROJ[id],st=p.state;
+    if(p.status!=='online'||!st)return `<div class="acol"><div class="ah"><b>${esc(p.name)}</b></div><div class="apath">${esc(p.path)}</div><div class="cs" style="${p.status==='offline'?'color:var(--danger)':''}">${p.status==='starting'?'Starting…':esc(p.error||'Not running')}</div></div>`;
+    const ags=st.worktrees.filter(w=>w.agent),need=needCount(st),prop=proposalCount(st);
+    const card=w=>{const a=w.agent,H=HARNESS[a.h]||{c:'#888',l:'?'};let line='',acts='';
+      if(a.status==='running')line=esc((a.task||'Working…').slice(0,70));
+      else if(a.status==='waiting'){line=`Wants to: ${esc((a.req?.text||'').slice(0,80))}`;acts=a.req?`<div class="req"><button class="ok" data-ra="${id}|${a.req.id}|1">Allow</button><button class="no" data-ra="${id}|${a.req.id}|0">Deny</button></div>`:''}
+      else if(a.status==='done'){line=esc(reviewLine(a));acts=`<div class="req"><button data-aopen="${id}|${esc(w.br)}">Review</button><button class="ok" data-rmerge="${id}|${esc(w.br)}">Merge</button></div>`}
+      else line=esc(a.error||'Stopped');
+      const pc=a.status==='running'?'running':a.status==='waiting'?'waiting':a.status==='done'?'done':'stopped';
+      return `<div class="acard" data-aopen="${id}|${esc(w.br)}"><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b title="${esc(w.br)}">${esc(w.br)}</b><span class="pill p-${pc}">${STAT_TXT_SHORT[a.status]}</span></div><div class="cs" style="${a.status==='waiting'?'color:var(--wait)':''}">${line}</div>${acts}</div>`};
+    return `<div class="acol ${need?'attn':''}"><div class="ah"><b>${esc(p.name)}</b>${need?`<span class="pn2">${need}</span>`:''}<button data-popen="${id}">Open</button></div><div class="apath">${esc(p.path)}</div>
+      <div class="arow" data-pmopen="${id}"><span class="av sm" style="background:${HARNESS.pm.c}">PM</span><b>PM</b><span class="sp"></span>${prop?`<span class="pn2">${prop} proposal${prop>1?'s':''}</span>`:`<span class="pill">${st.pm?(st.pm.status==='running'?'thinking':'ready'):'not started'}</span>`}</div>
+      ${ags.map(card).join('')||'<div class="note">No agents. Ask the PM for something.</div>'}</div>`};
+  v.innerHTML=`<div class="bhead"><h3>All agents</h3><p>Every project's team side by side. Approvals from any project land in the box below, so you can answer them without switching.</p></div>${inbox}
+    <div class="acols">${ids.map(col).join('')||'<div class="note">Add a project to see its team here.</div>'}</div>`;
+  const open=(pid,fn)=>{if(GLOBAL.includes(VIEW))VIEW='command';selectProject(pid);if(fn)fn()};
+  v.querySelectorAll('[data-ra]').forEach(b=>b.onclick=e=>{e.stopPropagation();const [pid,id,ok]=b.dataset.ra.split('|');sendTo(pid,{type:'resolve',id,allow:ok==='1'})});
+  v.querySelectorAll('[data-rmerge]').forEach(b=>b.onclick=e=>{e.stopPropagation();const [pid,br]=b.dataset.rmerge.split('|');sendTo(pid,{type:'merge',branch:br})});
+  v.querySelectorAll('[data-popen],[data-pmopen]').forEach(b=>b.onclick=e=>{e.stopPropagation();open(b.dataset.popen||b.dataset.pmopen)});
+  v.querySelectorAll('[data-aopen]').forEach(c=>c.onclick=e=>{e.stopPropagation();const [pid,br]=c.dataset.aopen.split('|');open(pid,()=>{PANEL=null;openPanel(br)})});
+}
 // Add-project dialog
 function openProjDlg(){$('#pErr').hidden=true;$('#pGo').disabled=false;$('#projDlg').showModal();setTimeout(()=>$('#pPath').focus(),0)}
 function closeProjDlg(){const d=$('#projDlg');if(d.open)d.close();$('#pPath').value='';$('#pName').value=''}
@@ -342,9 +400,10 @@ $('#pCancel').onclick=closeProjDlg;
 // ---------- shared helpers ----------
 const laneOf=b=>Math.max(0,S.lanes.indexOf(b));
 const colOf=b=>LANE_COLOR[laneOf(b)%LANE_COLOR.length];
-function needCount(st=S){const p=st.pm;
-  const pend=p?p.log.reduce((n,e)=>n+(e.blocks||[]).reduce((m,b)=>m+(b.type==='plan'&&!b.dismissed?b.tasks.filter(t=>t.state==='todo'&&!t.approved).length:b.type==='actions'?b.items.filter(i=>i.status==='proposed').length:0),0),0):0;
-  return pend+st.worktrees.filter(w=>w.agent?.req).length}
+// things the PM proposed that wait for the boss (plan tasks to approve, actions to approve)
+function proposalCount(st){const p=st.pm;
+  return p?p.log.reduce((n,e)=>n+(e.blocks||[]).reduce((m,b)=>m+(b.type==='plan'&&!b.dismissed?b.tasks.filter(t=>t.state==='todo'&&!t.approved).length:b.type==='actions'?b.items.filter(i=>i.status==='proposed').length:0),0),0):0}
+function needCount(st=S){return proposalCount(st)+st.worktrees.filter(w=>w.agent?.req).length}
 function setView(v){VIEW=v;try{localStorage.setItem('ag-view',v)}catch{}render()}
 document.querySelectorAll('#rail .nav').forEach(b=>b.onclick=()=>setView(b.dataset.view));
 $('#needChip').onclick=()=>{if(PANEL!==PM)openPanel(PM)};
@@ -353,10 +412,10 @@ function gotoCommit(id){setView('history');setTimeout(()=>{const r=document.quer
 // ---------- render ----------
 function render(){
   renderTop();
-  const showOv=VIEW==='overview'||!S; // no project open yet (or still starting) shows the project list
-  document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===(showOv?'overview':VIEW)));
-  $('#vOverview').hidden=!showOv;
-  if(showOv){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;renderOverview();return}
+  const showAll=VIEW==='all',showOv=VIEW==='overview'||(!S&&!showAll); // no project open yet (or still starting) shows the project list
+  document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===(showAll?'all':showOv?'overview':VIEW)));
+  $('#vAll').hidden=!showAll;$('#vOverview').hidden=!showOv;
+  if(showAll||showOv){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;showAll?renderAll():renderOverview();return}
   $('#vCommand').hidden=VIEW!=='command';$('#vBoard').hidden=VIEW!=='board';$('#vHistory').hidden=VIEW!=='history';
   if(VIEW==='command'){renderOrbit();renderStrip()}
   else if(VIEW==='board')renderBoard();
@@ -729,7 +788,7 @@ function legendHtml(){
     ${row(BRANCH_ICON,'A branch','A line that splits off the main one. Each agent works on its own branch.')}
     ${S?`<div class="lrow"><span>${S.lanes.slice(0,6).map(b=>`<span class="sw" style="background:${colOf(b)}"></span>${esc(b)}&nbsp;&nbsp;`).join('')}</span></div>`:''}
     <div class="lsec">Projects</div>
-    <div class="lrow"><span>The buttons at the top are your projects. An orange number on one means something in <i>that</i> project needs your approval. Each project has its own PM and its own team.</span></div>
+    <div class="lrow"><span>The buttons at the top are your projects. An orange number on one means something in <i>that</i> project needs your approval. Each project has its own PM and its own team. <b>All agents</b> (left menu) shows every project's team side by side, with one inbox for approvals from any project.</span></div>
     <div class="lsec">Board columns</div>
     <div class="lrow"><span><b>Planned</b> waiting to start · <b>Working</b> in progress · <b>Needs you</b> an approval or a review · <b>Merged</b> done and in main</span></div>
     <div class="lfoot">Tip: right-click an agent or a change for more actions. Every action shows the git command it will run.</div>`}

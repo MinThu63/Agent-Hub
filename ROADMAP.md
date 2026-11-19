@@ -18,12 +18,14 @@
   read-only and leaves comments on file/line; comments show beside the diff, can be sent to the author or
   dismissed, and open issues block the merge gate. The PM can propose reviews and is told when they finish.
 
+- All agents screen: every project's team side by side, with one inbox for approvals from any project
+  (Allow/Deny and Merge work without switching projects)
+
 ## Next (not built yet)
 1. **Subagents** — an agent can spawn helper agents, shown as small dots under the parent.
-2. **All-projects board** — one screen showing every project's agents side by side (today: switcher + overview).
-3. **PM Level 2** — PM flags likely file conflicts before merging and remembers the conversation across restarts
+2. **PM Level 2** — PM flags likely file conflicts before merging and remembers the conversation across restarts
    (it currently forgets the chat when restarted; plans survive).
-4. **Small-window layout** and a **light/dark toggle**.
+3. **Small-window layout** and a **light/dark toggle**.
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

@@ -32,6 +32,10 @@
   to working agents, a swelling point for "needs you", and merged work flowing into the PM. Light mode uses charcoal ink on
   paper with plum signals; dark mode uses white on graphite. A "Classic view" button (and reduced-motion / no-WebGL)
   falls back to the SVG orbit. three.js is installed locally and served at /vendor/three.min.js.
+- 3D Board ("Lanes"): the PM sphere on the left, a `main` sphere on the right, one lane per task. Tasks slide through
+  PLANNED, WORKING and NEEDS YOU, signals trail from the PM while they work, and merged tasks flow into `main` (MERGED count).
+  Start/Approve, Allow/Deny, Review/Merge and Resume buttons sit beside each task; click a point to open its panel.
+  Shares the "Classic view" toggle with the Command tab; narrow windows (under 760px) keep the card board.
 - Light/dark theme: Warm paper (light) and Graphite (dark, neutral greys with a white accent), a toggle in the top bar, the choice is remembered,
   and until you choose it follows the system setting. All colors are theme variables.
 

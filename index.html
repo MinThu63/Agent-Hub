@@ -52,15 +52,28 @@
   .view[hidden]{display:none}
   #orbit{flex:1;min-height:0;width:100%;display:block}
   #vCommand{position:relative}
-  #mesh3d{flex:1;min-height:0;position:relative;background:var(--bg);overflow:hidden;--mt:#aab3bf;--ms:#8b9097;--mh:#ffffff;--mo:#5a6068;--me:#e8e9eb;--mbb:#ffffff;--mbf:#0e0f11}
-  :root:not([data-theme="dark"]) #mesh3d{--mt:#4a4234;--ms:#7a6f5a;--mh:#1f1f1f;--mo:#a39a86;--me:#1f1f1f;--mbb:#1f1f1f;--mbf:#f5efe3}
-  #meshCv{position:absolute;inset:0;width:100%;height:100%;display:block}
-  #meshLbl{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+  #mesh3d,#board3d{flex:1;min-height:0;position:relative;background:var(--bg);overflow:hidden;--mt:#aab3bf;--ms:#8b9097;--mh:#ffffff;--mo:#5a6068;--me:#e8e9eb;--mbb:#ffffff;--mbf:#0e0f11}
+  :root:not([data-theme="dark"]) #mesh3d,:root:not([data-theme="dark"]) #board3d{--mt:#4a4234;--ms:#7a6f5a;--mh:#1f1f1f;--mo:#a39a86;--me:#1f1f1f;--mbb:#1f1f1f;--mbf:#f5efe3}
+  #meshCv,#boardCv{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #meshLbl,#boardLbl{position:absolute;inset:0;pointer-events:none;overflow:hidden}
   .mtag{position:absolute;left:0;top:0;font:500 13px ui-monospace,Consolas,monospace;color:var(--mt);text-align:center;white-space:nowrap;pointer-events:none;text-shadow:0 0 6px var(--bg)}
   .mtag.sm{font-size:11px;color:var(--ms)}.mtag.sm.hot{color:var(--mh);font-weight:700}.mtag.sm.off{color:var(--mo)}
   .mtag.empty{pointer-events:auto;cursor:pointer;color:var(--ms);line-height:1.6;font-size:13px}.mtag.empty b{color:var(--me);font-size:15px;font-weight:600}
   .mhit{position:absolute;left:0;top:0;width:46px;height:46px;border-radius:50%;pointer-events:auto;cursor:pointer}.mhit.big{width:96px;height:96px}
   .mbadge{position:absolute;left:0;top:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--mbb);color:var(--mbf);font:700 11px ui-monospace,Consolas,monospace;display:flex;align-items:center;justify-content:center;pointer-events:none;box-sizing:border-box}
+  #vBoard{position:relative}#vBoard.is3d{overflow:hidden}
+  #bClassic{display:flex;flex-direction:column;flex:1;min-height:0}#bClassic[hidden]{display:none}
+  .bsub{max-width:210px;overflow:hidden;text-overflow:ellipsis}
+  .mbtns{position:absolute;left:0;top:0;display:flex;gap:6px;pointer-events:auto}
+  .mbtns button,.mfoot button{font:600 11px ui-monospace,Consolas,monospace;padding:3px 9px;border-radius:6px;border:1px solid var(--ms);background:transparent;color:var(--mh);cursor:pointer}
+  .mbtns button:hover,.mfoot button:hover,.mbtns button.pri,.mfoot button.pri{background:var(--mbb);color:var(--mbf);border-color:var(--mbb)}
+  .mbtns button.pri:hover,.mfoot button.pri:hover{opacity:.85}
+  .btitle{position:absolute;left:18px;top:14px;max-width:55%;pointer-events:none}
+  .btitle b{display:block;font:600 20px var(--serif);color:var(--me)}
+  .btitle span{display:block;margin-top:2px;font:14px "Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(--ms);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mtag.mhd{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--ms)}
+  .mfoot{position:absolute;left:16px;right:16px;bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;font:12px ui-monospace,Consolas,monospace;color:var(--ms);pointer-events:auto}
+  #boardToggle{position:absolute;top:10px;right:12px;z-index:3;font-size:12px;padding:5px 10px;border-radius:7px}
   #meshToggle{position:absolute;top:10px;right:12px;z-index:3;font-size:12px;padding:5px 10px;border-radius:7px}
   #stripwrap{height:210px;flex:none;border-top:1px solid var(--line);background:var(--panel)}
   #strip{width:100%;height:100%;display:block}
@@ -299,7 +312,11 @@
       <button id="meshToggle" hidden></button>
       <div id="stripwrap"><svg id="strip"></svg></div>
     </div>
-    <div class="view" id="vBoard" hidden></div>
+    <div class="view" id="vBoard" hidden>
+      <div id="bClassic"></div>
+      <div id="board3d" hidden><canvas id="boardCv"></canvas><div id="boardLbl"></div></div>
+      <button id="boardToggle" hidden></button>
+    </div>
     <div class="view" id="vHistory" hidden>
       <div class="hbar"><h3>History</h3><span class="chips" id="chips" style="display:contents"></span></div>
       <svg id="g"></svg>
@@ -651,7 +668,8 @@ function renderOrbit(){
   if(use){meshApplyTheme();meshSync();meshStart()}else{meshStop();renderOrbitSvg()}
 }
 
-$('#meshToggle').onclick=()=>{const on=meshWanted();try{localStorage.setItem('ag-3d',on?'0':'1')}catch{}render()};
+function toggle3d(){const on=meshWanted();try{localStorage.setItem('ag-3d',on?'0':'1')}catch{}render()}
+$('#meshToggle').onclick=toggle3d;$('#boardToggle').onclick=toggle3d;
 // Classic orbit: the PM in the middle, every agent as a satellite with a status ring.
 function renderOrbitSvg(){
   const svg=$('#orbit'),W=svg.clientWidth||600,H=svg.clientHeight||400;
@@ -771,9 +789,149 @@ function boardTasks(){
   (S.merged||[]).forEach(m=>{if(have.has(m.branch)||S.worktrees.some(w=>w.br===m.branch&&w.agent))return;have.add(m.branch);
     out.push({plan:false,branch:m.branch,title:m.branch,agent:'',state:'merged',hash:m.hash})});
   return out}
-const BOARD_COL={todo:'planned',running:'working',waiting:'needs',done:'needs',stopped:'needs',merged:'merged'};
+// ---------- Board, 3D "Lanes" look: the PM on the left, main on the right, one lane per task ----------
+const BOARD={ready:false,failed:false,nodes:new Map(),dying:[],pulse:0,raf:0,mx:0,my:0,dist:11,dark:null,sig:'',merged:0};
+const BSX=[-4.2,-1.4,1.6],BPMX=-6.2,BMX=6.2;
+function boardInit(){
+  const T=window.THREE,wrap=$('#board3d'),cv=$('#boardCv'),B=BOARD;B.T=T;
+  const r=new T.WebGLRenderer({canvas:cv,antialias:true});r.setPixelRatio(Math.min(devicePixelRatio,2));
+  const sc=new T.Scene(),cam=new T.PerspectiveCamera(50,2,.1,200),grp=new T.Group();sc.add(grp);
+  const tex=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new T.CanvasTexture(c)})();
+  B.glow=(s,o)=>{const m=new T.Sprite(new T.SpriteMaterial({map:tex,color:0xffffff,transparent:true,opacity:o,depthWrite:false}));m.scale.set(s,s,1);return m};
+  B.pulses=(n,sz)=>{const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(new Float32Array(n*3),3));const p=new T.Points(g,new T.PointsMaterial({map:tex,size:sz,color:0xffffff,transparent:true,depthWrite:false}));p.frustumCulled=false;return p};
+  const wire=(rad,d)=>new T.Mesh(new T.IcosahedronGeometry(rad,d),new T.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:.4}));
+  const pm=wire(.55,1);pm.position.set(BPMX,0,0);const pmg=B.glow(2.2,.5);pmg.position.copy(pm.position);
+  const main=wire(.8,2);main.position.set(BMX,0,0);const mg=B.glow(3,.5);mg.position.copy(main.position);
+  grp.add(pm,pmg,main,mg);
+  const seps=BSX.map(x=>{const l=new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(x,3.1,0),new T.Vector3(x,-3.1,0)]),new T.LineBasicMaterial({color:0xffffff,transparent:true,opacity:.12}));grp.add(l);return l});
+  Object.assign(B,{r,sc,cam,grp,pm,pmg,main,mg,seps,clk:new T.Clock(),wrap,lbl:$('#boardLbl')});
+  const mk=(cls,html)=>{const d=document.createElement('div');d.className=cls;if(html)d.innerHTML=html;B.lbl.appendChild(d);return d};
+  B.hdr=[...BSX,BMX].map(()=>mk('mtag mhd'));B.pmTag=mk('mtag');B.mainTag=mk('mtag');B.pmHit=mk('mhit big');B.mainHit=mk('mhit big');
+  B.pmHit.onclick=()=>{if(PANEL!==PM)openPanel(PM)};B.pmHit.title='Talk to the PM';B.pmTag.textContent='PM';
+  B.title=mk('btitle');B.foot=mk('mfoot');
+  B.empty=mk('mtag empty','<b>No tasks yet.</b><br>Ask the PM for something and its plan will appear here.');B.empty.onclick=()=>{if(PANEL!==PM)openPanel(PM);else $('#chatIn').focus()};
+  new ResizeObserver(()=>{const w=wrap.clientWidth,h=wrap.clientHeight;if(!w||!h)return;r.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();B.dist=Math.max(11,15.5/cam.aspect)}).observe(wrap);
+  wrap.addEventListener('pointermove',e=>{const b=wrap.getBoundingClientRect();B.mx=(e.clientX-b.left)/b.width*2-1;B.my=(e.clientY-b.top)/b.height*2-1});
+  wrap.addEventListener('pointerleave',()=>{B.mx=B.my=0});
+  document.addEventListener('visibilitychange',boardStart);
+  addEventListener('resize',()=>{if(VIEW==='board'){clearTimeout(B.rt);B.rt=setTimeout(renderBoard,150)}});
+}
+// Dark: white wire and signals on graphite. Light: charcoal ink on paper, plum signals.
+function boardApplyTheme(){
+  const B=BOARD,T=B.T,dark=document.documentElement.getAttribute('data-theme')==='dark';if(!T||B.dark===dark)return;B.dark=dark;
+  const bg=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()||(dark?'#0e0f11':'#f5efe3');
+  B.P=dark?{add:true,ink:0xffffff,wire:0xaab8cc,line:0x9fb4d0,sig:0xffffff,idle:0x6b7280,g0:.5,g1:.5,h0:.5,h1:.5,hIdle:.25}
+          :{add:false,ink:0x1f1f1f,wire:0x1f1f1f,line:0x1f1f1f,sig:0xa21caf,idle:0xa39a86,g0:.2,g1:.2,h0:.22,h1:.28,hIdle:.12};
+  B.sc.background=new T.Color(bg);const P=B.P,bl=P.add?T.AdditiveBlending:T.NormalBlending;
+  [B.pm,B.main].forEach(m=>m.material.color.set(P.wire));
+  [B.pmg,B.mg].forEach(g=>{g.material.color.set(P.ink);g.material.opacity=P.g0;g.material.blending=bl;g.material.needsUpdate=true});
+  B.seps.forEach(l=>l.material.color.set(P.line));
+  B.nodes.forEach(boardStyleNode);
+}
+function boardStyleNode(n){
+  const B=BOARD,P=B.P,T=B.T,bl=P.add?T.AdditiveBlending:T.NormalBlending;
+  n.dot.material.color.set(P.ink);n.lane.material.color.set(P.line);
+  [n.halo.material,n.pul.material,n.sig.material].forEach(m=>{m.blending=bl;m.needsUpdate=true});
+  n.halo.material.color.set(P.ink);n.pul.material.color.set(P.sig);n.sig.material.color.set(P.sig);
+}
+function boardMakeNode(key,lane0){
+  const B=BOARD,T=B.T;
+  const dot=new T.Mesh(new T.SphereGeometry(.12,16,16),new T.MeshBasicMaterial({color:0xffffff})),halo=B.glow(1,.6);
+  const lane=new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(BPMX+.8,0,0),new T.Vector3(BMX-1,0,0)]),new T.LineBasicMaterial({color:0xffffff,transparent:true,opacity:.14}));
+  const pul=B.pulses(6,.26),sig=B.pulses(8,.22);
+  B.grp.add(dot,halo,lane,pul,sig);
+  const mk=cls=>{const d=document.createElement('div');d.className=cls;B.lbl.appendChild(d);return d};
+  const node={key,k:null,st:'planned',dot,halo,lane,pul,sig,ph:[...Array(8)].map((_,i)=>i/8),pos:new T.Vector3(BSX[0],lane0,0),y:lane0,fly:-1,hit:false,
+    tag:mk('mtag'),sub:mk('mtag sm bsub'),btns:mk('mbtns'),hitEl:mk('mhit'),tx:'',sx:'',bsig:''};
+  boardStyleNode(node);return node;
+}
+function boardFree(n){const B=BOARD;B.grp.remove(n.dot,n.halo,n.lane,n.pul,n.sig);[n.dot,n.lane,n.pul,n.sig].forEach(o=>{o.geometry.dispose();o.material.dispose()});n.halo.material.dispose();n.tag.remove();n.sub.remove();n.btns.remove();n.hitEl.remove()}
+function boardStage(k){return k.state==='todo'?'planned':k.state==='running'?'working':k.state==='merged'?'merged':'needs'}
+function boardSub(k,a){
+  const t=k.t;
+  if(k.state==='todo')return t.error?'error: '+t.error.slice(0,50):t.approved?(t.blocked?'approved · starts when '+t.after.join(', ')+' is merged':'starting…'):(t.blocked?'waits for '+t.after.join(', '):t.after.length?'unblocked · ready now':'ready to start');
+  if(k.state==='running'){const s=a?.since?Math.max(0,Math.round((Date.now()-a.since)/1000)):0;return 'working'+(a?.since?' · '+(s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m'):'')+(a?.touched?' · '+a.touched+' file'+(a.touched>1?'s':'')+' edited':'')}
+  if(k.state==='waiting')return 'wants to: '+(a?.req?.text||'').slice(0,50);
+  if(k.state==='done')return 'finished · '+reviewLine(a).replace(/\.$/,'').toLowerCase();
+  if(k.state==='stopped')return 'stopped'+(a?.error&&a.error!=='Stopped'?' · '+a.error.slice(0,40):'');
+  return '';
+}
+function boardButtons(n,k,a,toStart){
+  const b=(label,cls,fn)=>{const x=document.createElement('button');x.textContent=label;if(cls)x.className=cls;x.onclick=e=>{e.stopPropagation();fn()};return x};
+  const out=[];
+  if(k.state==='todo'&&k.plan&&!k.t.approved&&!k.t.error)out.push(b(k.t.blocked?'Approve':'Start','pri',()=>send({type:'pm_plan',entry:k.e.id,block:k.bi,task:k.t.id})));
+  else if(k.state==='waiting'&&a?.req){const id=a.req.id;out.push(b('Allow','pri',()=>send({type:'resolve',id,allow:true})),b('Deny','',()=>send({type:'resolve',id,allow:false})))}
+  else if(k.state==='done')out.push(b('Review','',()=>{PANEL=null;openPanel(k.branch);setTab('changes')}),b('Merge','pri',()=>send({type:'merge',branch:k.branch})));
+  else if(k.state==='stopped')out.push(b('Resume','pri',()=>send({type:'resume',branch:k.branch})));
+  n.btns.replaceChildren(...out);
+}
+function boardSync(){
+  const B=BOARD;if(!B.ready||!S)return;
+  const tasks=boardTasks(),live=tasks.filter(k=>k.state!=='merged'),seen=new Set();
+  B.merged=tasks.filter(k=>k.state==='merged').length;
+  live.forEach((k,i)=>{const key=k.branch;seen.add(key);let n=B.nodes.get(key);if(!n){n=boardMakeNode(key,0);B.nodes.set(key,n)}
+    const a=S.worktrees.find(w=>w.br===key)?.agent;n.k=k;n.a=a;n.st=boardStage(k);n.state=k.state;n.idx=i;
+    const nm=(k.title||key).length>24?(k.title||key).slice(0,23)+'…':(k.title||key);if(n.tx!==nm){n.tx=nm;n.tag.textContent=nm}
+    const sx=boardSub(k,a);if(n.sx!==sx){n.sx=sx;n.sub.textContent=sx;n.sub.title=sx}
+    n.sub.classList.toggle('hot',k.state==='waiting');n.sub.classList.toggle('off',k.state==='stopped');
+    const bs=k.state+':'+(a?.req?.id||'')+':'+(k.t?.approved?1:0)+':'+(k.t?.blocked?1:0)+':'+(k.t?.error||'');
+    if(n.bsig!==bs){n.bsig=bs;boardButtons(n,k,a)}
+    n.hitEl.title=`${key}${a?.task?'\n'+a.task:''}`;n.hitEl.onclick=e=>{e.stopPropagation();if(a&&PANEL!==key){PANEL=null;openPanel(key)}};n.hitEl.oncontextmenu=e=>{if(a)openBranchMenu(e,key)}});
+  for(const [key,n] of [...B.nodes])if(!seen.has(key)){B.nodes.delete(key);const merged=tasks.some(k=>k.branch===key&&k.state==='merged');
+    n.tag.remove();n.sub.remove();n.btns.remove();n.hitEl.remove();
+    if(merged){n.fly=0;B.dying.push(n)}else boardFree(n)}
+  const c={planned:0,working:0,needs:0};live.forEach(k=>c[boardStage(k)]++);
+  ['Planned','Working','Needs you','Merged'].forEach((nm,i)=>{const t=nm+'  '+[c.planned,c.working,c.needs,B.merged][i];if(B.hdr[i].textContent!==t)B.hdr[i].textContent=t});
+  B.mainTag.textContent='main';
+  B.empty.style.display=live.length?'none':'';
+  const goal=S.pm?.log.filter(e=>e.kind==='user').slice(-1)[0]?.text;
+  B.title.innerHTML='<b>Mission board</b><span>'+(goal?'Latest request: “'+esc(goal.slice(0,110))+'”':'Ask the PM for something and its plan will appear here.')+'</span>';
+  const toStart=live.filter(k=>k.plan&&k.state==='todo'&&!k.t.approved);
+  const ft=`${c.working} working · ${c.needs} need you · ${c.planned} planned · ${B.merged} merged`,fs=ft+'|'+toStart.length;
+  if(B.fs!==fs){B.fs=fs;B.foot.innerHTML=`<span>${ft}</span>`+(toStart.length?'<button class="pri" id="approveAll3d">Approve all planned</button>':'');
+    const aa=B.foot.querySelector('#approveAll3d');if(aa)aa.onclick=()=>{const seenB=new Set();toStart.forEach(k=>{const key=k.e.id+':'+k.bi;if(seenB.has(key))return;seenB.add(key);send({type:'pm_plan',entry:k.e.id,block:k.bi,task:'all'})})}}
+  B.pmRun=S.pm?.status==='running';
+}
+function boardStart(){const B=BOARD;if(B.ready&&!B.raf&&!document.hidden)B.raf=requestAnimationFrame(boardFrame)}
+function boardStop(){if(BOARD.raf){cancelAnimationFrame(BOARD.raf);BOARD.raf=0}}
+function boardFrame(){
+  const B=BOARD;B.raf=0;if(!B.ready||document.hidden||$('#vBoard').hidden||$('#board3d').hidden)return;
+  B.raf=requestAnimationFrame(boardFrame);
+  const T=B.T,P=B.P,dt=Math.min(B.clk.getDelta(),.05),time=B.clk.elapsedTime,nodes=[...B.nodes.values()].sort((a,b)=>a.idx-b.idx),n=nodes.length;
+  B.cam.position.lerp(new T.Vector3(B.mx*1.1,.3-B.my*.6,B.dist),.08);B.cam.lookAt(0,0,0);
+  B.pm.rotation.y=time*(B.pmRun?.9:.3);B.main.rotation.y=-time*.2;B.main.scale.setScalar(1+B.pulse*.25);B.mg.scale.setScalar(3+B.pulse*2.5);B.pulse*=.95;B.pmg.scale.setScalar(2.2+(B.pmRun?.4+Math.sin(time*4)*.15:0));
+  const sp=Math.min(1.2,4.8/Math.max(1,n-1));
+  nodes.forEach((v,i)=>{const st=v.st,ty=((n-1)/2-i)*sp,tx=st==='planned'?BSX[0]:st==='working'?BSX[1]:BSX[2];
+    v.pos.x+=(tx-v.pos.x)*.06;v.pos.y+=(ty-v.pos.y)*.06;
+    v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);
+    const sw=v.state==='waiting'?.5+.5*Math.sin(time*5):0,idle=v.state==='stopped';
+    v.halo.scale.setScalar(idle?.7:1+sw*1.1+(v.state==='done'?.5:0));v.halo.material.opacity=idle?P.hIdle:P.h0+sw*P.h1;
+    v.dot.material.color.set(idle?P.idle:P.ink);
+    const lp=v.lane.geometry.attributes.position;lp.setY(0,v.pos.y);lp.setY(1,v.pos.y);lp.needsUpdate=true;v.lane.material.opacity=idle?.07:.14;
+    const pp=v.pul.geometry.attributes.position;for(let k=0;k<6;k++){const a=time*2.2+k*1.05;pp.setXYZ(k,v.pos.x+Math.cos(a)*.38,v.pos.y+Math.sin(a)*.38,0)}pp.needsUpdate=true;v.pul.visible=v.state==='running';
+    const sg=v.sig.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*.4)%1;sg.setXYZ(k,BPMX+.8+(v.pos.x-BPMX-.8)*v.ph[k],v.pos.y,0)});sg.needsUpdate=true;v.sig.visible=v.state==='running'});
+  for(let i=B.dying.length-1;i>=0;i--){const v=B.dying[i];v.fly=Math.min(1,v.fly+dt*.8);const f=v.fly<.5?2*v.fly*v.fly:1-Math.pow(-2*v.fly+2,2)/2;
+    v.pos.x+=(BMX-v.pos.x)*(.04+f*.12);v.pos.y+=(0-v.pos.y)*(.04+f*.12);v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);v.pul.visible=v.sig.visible=false;
+    if(Math.hypot(BMX-v.pos.x,v.pos.y)<.35||v.fly>=1){B.pulse=1;boardFree(v);B.dying.splice(i,1)}}
+  const w=B.wrap.clientWidth,h=B.wrap.clientHeight,vv=new T.Vector3();
+  const place=(el,x,y,dx,dy,left)=>{vv.set(x,y,0).project(B.cam);el.style.transform=`translate(${(vv.x*.5+.5)*w+(dx||0)}px,${(-vv.y*.5+.5)*h+(dy||0)}px) translate(${left?'0':'-50%'},-50%)`};
+  nodes.forEach(v=>{place(v.hitEl,v.pos.x,v.pos.y);place(v.tag,v.pos.x,v.pos.y+.42,0,-4);place(v.sub,v.pos.x,v.pos.y-.4,0,4);place(v.btns,v.pos.x,v.pos.y,26,0,true)});
+  [...BSX,BMX].forEach((x,i)=>place(B.hdr[i],x,3.5));place(B.pmTag,BPMX,-1.1);place(B.pmHit,BPMX,0);place(B.mainTag,BMX,-1.4);place(B.mainHit,BMX,0);place(B.empty,0,-.2);
+  B.r.render(B.sc,B.cam);
+}
 function renderBoard(){
-  const v=$('#vBoard'),tasks=boardTasks();
+  const B=BOARD,want=meshWanted()&&!MESH.failed&&!B.failed&&innerWidth>=760;
+  if(want&&!window.THREE)meshLoad();
+  if(want&&window.THREE&&!B.ready){try{boardInit();B.ready=true}catch(e){console.warn('3D board unavailable:',e);B.failed=true}}
+  const use=want&&B.ready;
+  $('#bClassic').hidden=use;$('#board3d').hidden=!use;$('#vBoard').classList.toggle('is3d',use);
+  const tg=$('#boardToggle');tg.hidden=MESH.failed||B.failed;tg.textContent=use?'Classic view':'3D view';
+  if(use){boardApplyTheme();boardSync();boardStart()}else{boardStop();renderBoardClassic()}
+}
+
+const BOARD_COL={todo:'planned',running:'working',waiting:'needs',done:'needs',stopped:'needs',merged:'merged'};
+function renderBoardClassic(){
+  const v=$('#bClassic'),tasks=boardTasks();
   const cols={planned:[],working:[],needs:[],merged:[]};tasks.forEach(k=>cols[BOARD_COL[k.state]||'planned'].push(k));
   const card=k=>{const H=HARNESS[k.agent]||{c:'#888',l:'?'},a=S.worktrees.find(w=>w.br===k.branch)?.agent;let body='';
     if(k.state==='todo'){const t=k.t;

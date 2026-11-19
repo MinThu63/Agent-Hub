@@ -190,6 +190,41 @@
   .pcard.addcard{border-style:dashed;align-items:center;justify-content:center;min-height:150px;text-align:center;color:var(--accent)}
   .pcard.addcard b{font:600 17px var(--serif)}
   @keyframes slide{0%{margin-left:-40%}100%{margin-left:100%}}
+  #scrim{display:none}
+  /* ---- smaller windows ---- */
+  @media (max-width:1180px){#panel{width:380px}#rail{width:112px}}
+  @media (max-width:980px){
+    /* the PM / agent panel becomes a drawer over the page, with a dim backdrop you can tap to close */
+    #panel{position:fixed;top:0;right:0;bottom:0;height:auto;z-index:15;width:min(440px,94vw);box-shadow:var(--shadow)}
+    #panel:not([hidden])~#scrim{display:block;position:fixed;inset:0;background:#2b24174d;z-index:14}
+    #projbar{max-width:44vw}
+    .toast{left:12px;right:12px;max-width:none}
+  }
+  @media (max-width:760px){
+    #top{flex-wrap:wrap;height:auto;padding:8px 10px;gap:6px}
+    .logo{font-size:16px;margin-right:2px}
+    #projbar{order:9;flex:1 0 100%;max-width:none;padding-bottom:2px}
+    #agentsChip,.conn{display:none}
+    /* the left menu becomes a tab bar at the bottom */
+    #body{flex-direction:column}
+    #stage{order:1;min-height:0}
+    #rail{order:2;width:auto;flex-direction:row;padding:4px 6px;border-right:0;border-top:1px solid var(--line);gap:2px;background:var(--panel)}
+    #rail .legend{display:none}
+    #rail .nav{flex:1;text-align:center;padding:9px 2px;font-size:12px}
+    #panel{width:100vw}
+    #stripwrap{height:150px}
+    .cols{grid-template-columns:repeat(4,80vw);overflow-x:auto;scroll-snap-type:x mandatory;padding-left:12px;padding-right:12px}
+    .col{scroll-snap-align:start}
+    .acols{padding-left:12px;padding-right:12px;scroll-snap-type:x mandatory}
+    .acol{flex-basis:86vw;scroll-snap-align:start}
+    .pgrid{grid-template-columns:1fr;padding:12px}
+    .inbox,.bfoot{margin-left:12px;margin-right:12px}
+    .bhead{padding-left:12px;padding-right:12px}
+    dialog{width:92vw}
+    button{min-height:34px}
+    .pj{padding:6px 12px}
+  }
+  @media (max-height:760px){#stripwrap{height:170px}}
   @media (prefers-reduced-motion:reduce){.bar-run i{animation:none;margin-left:0}}
 </style>
 </head>
@@ -237,6 +272,7 @@
     <div id="pf"></div>
     <form id="composer"><textarea id="chatIn" rows="1"></textarea><button class="pri" id="chatSend" type="submit">Send</button></form>
   </section>
+  <div id="scrim" aria-hidden="true"></div>
 </div>
 
 <div id="legend" hidden role="dialog" aria-label="Legend"></div>
@@ -288,6 +324,7 @@ let VIEW='command';
 try{VIEW=localStorage.getItem('ag-view')||'command'}catch{}
 const CH={}, EXP=new Set();
 const GLOBAL=['overview','all']; // views that span all projects (no single project is "open")
+const wide=()=>innerWidth>980;   // on narrower windows the panel is a drawer, so it must not open by itself
 
 const $=s=>document.querySelector(s);
 const NS='http://www.w3.org/2000/svg';
@@ -311,7 +348,7 @@ function connect(){
     if(m.type==='state'){const p=PROJ[m.project];if(p)p.state=m.state;
       if(!mine){renderTop();if(GLOBAL.includes(VIEW))render();return}
       S=m.state;
-      if(!OPENED[CUR]&&!GLOBAL.includes(VIEW)){OPENED[CUR]=true;if(!PANEL){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
+      if(!OPENED[CUR]&&!GLOBAL.includes(VIEW)){OPENED[CUR]=true;if(!PANEL&&wide()){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
       render();if(PANEL&&TAB==='changes')askChangesSoon()}
     else if(m.type==='menu'){if(mine&&m.rid===MENU_RID)showBranchMenu(m.data)}
     else if(m.type==='changes'){if(!mine)return;CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
@@ -329,7 +366,7 @@ function selectProject(id){if(!PROJ[id])return;
   CUR=id;try{localStorage.setItem('ag-proj',id)}catch{}
   S=PROJ[id].state||null;PANEL=null;TAB='chat';Object.keys(CH).forEach(k=>delete CH[k]);EXP.clear();
   if(GLOBAL.includes(VIEW))VIEW='command';
-  if(S){OPENED[id]=true;PANEL=PM;FORCE_BOTTOM=true} // switching to a project always brings up its PM chat
+  if(S){OPENED[id]=true;if(wide()){PANEL=PM;FORCE_BOTTOM=true}} // switching to a project brings up its PM chat (as a drawer on small windows: only when asked)
   render()}
 function renderTop(){
   const ids=Object.keys(PROJ);
@@ -474,7 +511,7 @@ function renderStrip(){
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML='';
   const cs=S.commits.slice(0,18).reverse();
   el('text',{x:20,y:30,fill:INK,'font-size':17,'font-weight':600,'font-family':'Georgia,serif'},svg).textContent='Project history';
-  el('text',{x:182,y:30,fill:DIM,'font-size':12},svg).textContent=cs.length?`latest ${cs.length} changes · hover a dot for details, click to open`:'';
+  el('text',{x:182,y:30,fill:DIM,'font-size':12},svg).textContent=cs.length?(W>560?`latest ${cs.length} changes · hover a dot for details, click to open`:`latest ${cs.length} changes`):'';
   if(!cs.length){el('text',{x:20,y:80,fill:DIM,'font-size':13},svg).textContent='No commits yet.';return}
   const idx=new Map(cs.map((c,i)=>[c.id,i]));
   const lanes=[...new Set(cs.map(c=>laneOf(c.br)))].sort((a,b)=>a-b);
@@ -751,7 +788,7 @@ function renderPanel(){
   const ci=$('#chatIn'),dead=a.status==='idle'&&!isPm; // a stopped PM simply restarts on the next message
   $('#composer').style.display=TAB==='chat'?'':'none';
   ci.disabled=dead;$('#chatSend').disabled=dead;
-  ci.placeholder=isPm?'Tell the PM what you want built…  (Enter to send)':dead?'This agent has stopped':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
+  ci.placeholder=isPm?(wide()?'Tell the PM what you want built…  (Enter to send)':'Tell the PM what you want…'):dead?'This agent has stopped':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
 }
 function sendChat(){const ci=$('#chatIn'),t=ci.value.trim();if(!t||!PANEL)return;
   send({type:'send',branch:PANEL,text:t});ci.value='';ci.style.height='';FORCE_BOTTOM=true}
@@ -800,6 +837,7 @@ function showLegend(on){const L=$('#legend');L.hidden=!on;if(on){L.innerHTML=leg
 $('#legendBtn').onclick=e=>{e.stopPropagation();showLegend($('#legend').hidden)};
 addEventListener('click',e=>{if(!$('#legend').hidden&&!e.target.closest('#legend'))showLegend(false)});
 
+$('#scrim').onclick=()=>{if(PANEL)closePanel()};
 $('#newBtn').onclick=()=>openNewAgent(null);
 $('#cancel').onclick=()=>$('#dlg').close();
 $('#form').onsubmit=()=>{send({type:'start',harness:$('#fHarness').value,branch:$('#fBranch').value,prompt:$('#fPrompt').value,from:FROM||undefined});FROM=null;$('#fBranch').value='';$('#fPrompt').value=''};

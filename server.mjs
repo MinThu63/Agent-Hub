@@ -61,6 +61,10 @@ async function readState() {
     if (wt) dirty = (await git(['status', '--porcelain'], wt.path).catch(() => '')).split('\n').filter(Boolean).length;
     worktrees.push({ br: b, path: wt?.path, dirty, agent: a ? publicAgent(a) : null });
   }
+  // PM proposals about a branch that is gone or already merged can no longer be acted on: close them so they don't keep asking for approval
+  const liveBr = new Set(worktrees.map(w => w.br));
+  for (const e of pm?.log || []) for (const b of e.blocks || []) if (b.type === 'actions') for (const it of b.items)
+    if (it.status === 'proposed' && it.branch && !liveBr.has(it.branch)) { it.status = 'skipped'; it.note = 'That branch is already merged or removed.'; }
   return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: await mergedList() };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,

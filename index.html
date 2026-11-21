@@ -325,6 +325,7 @@
   </nav>
   <main id="stage">
     <div class="view" id="vOverview" hidden>
+      <div id="noProjNote" hidden style="position:relative;z-index:5;margin:12px 16px 0;padding:10px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--t-accent);color:var(--on-chip);font-weight:500"></div>
       <div id="ovClassic"></div>
       <div id="ovStage" hidden><canvas id="ovCv"></canvas><div id="ovLbl"></div><div id="ovTitle"></div><div id="ovHover"></div></div>
       <button id="ovToggle" hidden></button>
@@ -726,6 +727,10 @@ function render(){
   const showAll=VIEW==='all',showOv=VIEW==='overview'||(!S&&!showAll); // no project open yet (or still starting) shows the project list
   document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===(showAll?'all':showOv?'overview':VIEW)));
   $('#vAll').hidden=!showAll;$('#vOverview').hidden=!showOv;
+  { // Command / Board / History need an open project: say so instead of silently staying on Projects
+    const nn=$('#noProjNote'),needs=!S&&!showAll&&['command','board','history'].includes(VIEW);
+    const names={command:'Command',board:'Board',history:'History'};
+    nn.hidden=!needs;if(needs)nn.textContent=Object.keys(PROJ).length?`${names[VIEW]} shows one project. Pick a project first (still starting?).`:`${names[VIEW]} shows a project's team. Add a project first, then it will appear here.`}
   if(showAll||showOv){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;showAll?renderAll():renderOverview();return}
   $('#vCommand').hidden=VIEW!=='command';$('#vBoard').hidden=VIEW!=='board';$('#vHistory').hidden=VIEW!=='history';
   if(VIEW==='command'){renderOrbit();renderStrip()}
@@ -922,8 +927,11 @@ function renderOrbitSvg(){
 }
 
 // History strip along the bottom of the Command view: a compact, readable timeline.
+let STRIP_W=0,STRIP_H=0;
+// the strip is drawn at its on-screen size, so redraw when it changes (e.g. the PM panel opens or closes)
+new ResizeObserver(()=>{const s=$('#strip');if(S&&VIEW==='command'&&s.clientWidth&&(s.clientWidth!==STRIP_W||s.clientHeight!==STRIP_H))renderStrip()}).observe($('#strip'));
 function renderStrip(){
-  const svg=$('#strip'),W=svg.clientWidth||600,H=svg.clientHeight||110;
+  const svg=$('#strip'),W=svg.clientWidth||600,H=svg.clientHeight||110;STRIP_W=svg.clientWidth;STRIP_H=svg.clientHeight;
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML='';
   const cs=S.commits.slice(0,18).reverse();
   el('text',{x:20,y:30,fill:INK,'font-size':17,'font-weight':600,'font-family':'Georgia,serif'},svg).textContent='Project history';

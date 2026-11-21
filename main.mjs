@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+app.setName('Agent Hub');
+app.setPath('userData', path.join(app.getPath('appData'), 'Agent Hub'));
 let hub = null, win = null;
 
 const freePort = () => new Promise(res => {

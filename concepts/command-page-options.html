@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Command page — five concepts</title>
+<style>
+html,body{margin:0;height:100%;background:#0b0d1a;color:#eceefb;font:14px system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#tabs{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px}
+#ui{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px}
+button{background:#1c2140cc;color:#eceefb;border:1px solid #3d4580;border-radius:8px;padding:7px 11px;cursor:pointer;font:inherit}
+button:hover{background:#2a3162}button.on{background:#4b55b8;border-color:#8b96ff}
+#cap{position:fixed;top:56px;left:14px;font-size:15px;text-shadow:0 1px 3px #000a}
+#err{position:fixed;top:80px;left:14px;color:#f87171}
+body.light{color:#2b2418}body.light button{background:#fffaf0cc;color:#2b2418;border-color:#c9b98f}body.light button.on{background:#d9a441;border-color:#a77a1f}body.light #cap{text-shadow:none}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="tabs"></div><div id="cap"></div><div id="err"></div>
+<div id="ui"><button id="e1">Agent commits</button><button id="e2">Needs approval</button><button id="e3">Allow</button><button id="e4">Finish</button><button id="e5">Merge</button><button id="e6">Reset</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap');
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available in this browser.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(50,2,.1,200);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+
+const AGS=[{n:'theme',c:0xf59e0b},{n:'slides',c:0x38bdf8},{n:'charts',c:0x2dd4bf},{n:'story',c:0xf472b6}];
+let M;const resetModel=()=>{M=AGS.map((a,i)=>({state:'working',p:.2+i*.1,n:2+i}))};resetModel();
+const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),r=g.createRadialGradient(64,64,0,64,64,64);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.3,'rgba(255,255,255,.3)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c)})();
+const glow=(col,s)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:col,blending:THREE.AdditiveBlending,transparent:true,depthWrite:false}));m.scale.set(s,s,1);return m};
+const bm=(c,o)=>new THREE.MeshBasicMaterial(Object.assign({color:c},o||{}));
+const lab=(text,col)=>{const c=document.createElement('canvas');c.width=256;c.height=64;const g=c.getContext('2d');g.font='600 34px system-ui,sans-serif';g.fillStyle='#'+col.toString(16).padStart(6,'0');g.textAlign='center';g.textBaseline='middle';g.fillText(text,128,32);
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));s.scale.set(2,.5,1);return s};
+const lineTo=(a,b,col,op)=>{const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([a,b]),new THREE.LineBasicMaterial({color:col,transparent:true,opacity:op===undefined?.5:op}));return l};
+const DONE=0x34d399,WAIT=0xfbbf24,PM=0xc026d3;
+const eio=x=>x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2;
+
+/* ---------- 1. Holo table: light pillars rise from hex pads ---------- */
+function holo(){const g=new THREE.Group();
+  const core=new THREE.Mesh(new THREE.IcosahedronGeometry(.8,1),bm(PM,{wireframe:true}));g.add(core);const cg=glow(PM,4.5);g.add(cg);
+  for(let r=1.5;r<=4.5;r+=1.5){const pts=[];for(let i=0;i<=80;i++){const a=i/80*Math.PI*2;pts.push(new THREE.Vector3(Math.cos(a)*r,0,Math.sin(a)*r))}g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color:0x4a3f8c,transparent:true,opacity:.5})))}
+  const P=AGS.map((a,i)=>{const ang=i/4*Math.PI*2+.5,x=Math.cos(ang)*3.3,z=Math.sin(ang)*3.3;
+    const base=new THREE.Mesh(new THREE.CylinderGeometry(.75,.75,.12,6),bm(0x1e2656));base.position.set(x,0,z);g.add(base);
+    const bar=new THREE.Mesh(new THREE.BoxGeometry(.5,1,.5),bm(a.c,{transparent:true,opacity:.85}));g.add(bar);
+    const cap=glow(a.c,1.7);g.add(cap);
+    const ring=new THREE.Mesh(new THREE.RingGeometry(.85,.95,6),bm(WAIT,{transparent:true,opacity:0,side:THREE.DoubleSide}));ring.rotation.x=-Math.PI/2;ring.position.set(x,.1,z);g.add(ring);
+    const nm=lab(a.n,a.c);nm.position.set(x,-.1,z+1.1);g.add(nm);
+    const beam=lineTo(new THREE.Vector3(x,1,z),new THREE.Vector3(0,0,0),DONE,0);g.add(beam);
+    return {x,z,bar,cap,ring,beam,h:.3,flash:0}});
+  let pulse=0;
+  return {root:g,cam:[0,6.5,9],look:[0,.8,0],bg:0x0b0d1a,cap:'Holo table: each agent is a pillar of light, taller as it gets further',
+    update(t){core.rotation.y=t*.4;core.rotation.x=t*.2;core.scale.setScalar(1+pulse*.3+Math.sin(t*2)*.04);cg.scale.setScalar(4.5+pulse*3);pulse*=.95;
+      P.forEach((p,i)=>{const m=M[i],tg=m.state==='merged'?.06:.3+m.p*3.2;p.h+=(tg-p.h)*.08;
+        p.bar.scale.y=Math.max(.02,p.h);p.bar.position.set(p.x,p.h/2+.06,p.z);p.cap.position.set(p.x,p.h+.25,p.z);p.cap.visible=m.state!=='merged';
+        p.bar.material.color.set(m.state==='done'?DONE:m.state==='merged'?0x39406e:AGS[i].c);
+        p.ring.material.opacity=m.state==='waiting'?.5+.5*Math.sin(t*6):0;p.ring.scale.setScalar(1+(m.state==='waiting'?.12*Math.sin(t*6):0));
+        p.flash*=.95;p.beam.material.opacity=p.flash;const a=p.beam.geometry.attributes.position;a.setY(0,Math.max(p.h,.5));a.needsUpdate=true})},
+    event(type,i){if(type==='merge'){P[i].flash=1;pulse=1}if(type==='commit'){P[i].h+=.4}},reset(){P.forEach(p=>p.h=.3)}}}
+
+/* ---------- 2. Neural: signals travel between the PM and agents ---------- */
+function neural(){const g=new THREE.Group();
+  const core=new THREE.Mesh(new THREE.SphereGeometry(.7,24,24),bm(PM));g.add(core);const cg=glow(PM,4);g.add(cg);
+  const decor=[];for(let i=0;i<46;i++)decor.push(new THREE.Vector3((Math.random()-.5)*14,(Math.random()-.5)*8,(Math.random()-.5)*8));
+  const seg=[];decor.forEach((a,i)=>decor.forEach((b,j)=>{if(j>i&&a.distanceTo(b)<2.6)seg.push(a,b)}));
+  g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(seg),new THREE.LineBasicMaterial({color:0x34408a,transparent:true,opacity:.22})));
+  g.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(decor),new THREE.PointsMaterial({color:0x6d79d8,size:.08})));
+  const pos=[[-3.6,1.3,0],[3.5,1.8,-1],[-2.4,-1.9,1.6],[2.9,-1.6,1.2]].map(a=>new THREE.Vector3(...a));
+  const N=AGS.map((a,i)=>{const node=new THREE.Mesh(new THREE.SphereGeometry(.3,20,20),bm(a.c));node.position.copy(pos[i]);g.add(node);
+    const gl=glow(a.c,1.6);gl.position.copy(pos[i]);g.add(gl);
+    const ln=lineTo(new THREE.Vector3(),pos[i],a.c,.35);g.add(ln);
+    const sig=[0,1,2,3].map(k=>{const s=glow(a.c,.5);s.userData.ph=k/4;g.add(s);return s});
+    const nm=lab(a.n,a.c);nm.position.copy(pos[i]).add(new THREE.Vector3(0,.75,0));g.add(nm);
+    return {node,gl,ln,sig,boost:0,fly:0}});
+  let pulse=0;
+  return {root:g,cam:[0,.5,10],look:[0,0,0],bg:0x0a0c1c,cap:'Neural: signals pulse between the PM and each agent; busy agents fire faster',
+    update(t,dt){core.scale.setScalar(1+Math.sin(t*2)*.05+pulse*.3);cg.scale.setScalar(4+pulse*3);pulse*=.94;g.rotation.y=Math.sin(t*.2)*.25;
+      N.forEach((n,i)=>{const m=M[i],sp=m.state==='working'?.35+m.p*.5:m.state==='done'?.12:0;n.boost*=.97;
+        n.sig.forEach(s=>{s.userData.ph=(s.userData.ph+dt*(sp+n.boost))%1;const f=s.userData.ph;s.position.lerpVectors(new THREE.Vector3(),pos[i],f);
+          s.material.opacity=m.state==='waiting'?.15:1;s.material.color.set(m.state==='done'?DONE:AGS[i].c);s.visible=m.state!=='merged'});
+        n.ln.material.opacity=m.state==='merged'?.05:.35;
+        const blink=m.state==='waiting'?.5+.5*Math.sin(t*6):0;n.node.material.color.set(m.state==='waiting'?(blink>.5?WAIT:AGS[i].c):m.state==='done'?DONE:AGS[i].c);
+        n.gl.scale.setScalar(1.6+blink*.8);
+        if(m.state==='merged'){n.fly=Math.min(1,n.fly+dt*.8);const f=eio(n.fly);n.node.position.lerpVectors(pos[i],new THREE.Vector3(),f);n.gl.position.copy(n.node.position);n.node.scale.setScalar(1-f*.8);n.node.visible=n.fly<1;n.gl.visible=n.fly<1}
+        else{n.fly=0;n.node.position.copy(pos[i]);n.gl.position.copy(pos[i]);n.node.scale.setScalar(1);n.node.visible=n.gl.visible=true}})},
+    event(type,i){if(type==='commit')N[i].boost=1.2;if(type==='merge')pulse=1},reset(){N.forEach(n=>{n.fly=0;n.boost=0})}}}
+
+/* ---------- 3. Little city: agents build floors, PM is the tower (light theme) ---------- */
+function city(){const g=new THREE.Group();
+  g.add(new THREE.AmbientLight(0xffffff,.75));const dl=new THREE.DirectionalLight(0xffffff,.7);dl.position.set(5,10,4);g.add(dl);
+  const lam=c=>new THREE.MeshLambertMaterial({color:c});
+  const ground=new THREE.Mesh(new THREE.BoxGeometry(13,.3,13),lam(0xe6dbbf));ground.position.y=-.15;g.add(ground);
+  const tower=new THREE.Mesh(new THREE.BoxGeometry(1.3,1,1.3),lam(0xa21caf));g.add(tower);
+  const top=new THREE.Mesh(new THREE.OctahedronGeometry(.4),new THREE.MeshBasicMaterial({color:0xe879f9}));g.add(top);
+  const spots=[[-3.6,-3.2],[3.6,-3.2],[-3.6,3.2],[3.6,3.2]];let th=3;
+  const B=AGS.map((a,i)=>{const [x,z]=spots[i];
+    const pad=new THREE.Mesh(new THREE.BoxGeometry(2.2,.1,2.2),lam(0xcdbf9a));pad.position.set(x,.05,z);g.add(pad);
+    const path=new THREE.Mesh(new THREE.BoxGeometry(1,.04,Math.abs(z)*.8),bm(0xe879f9,{transparent:true,opacity:0}));path.position.set(0,.06,0);g.add(path);
+    const beacon=new THREE.Mesh(new THREE.OctahedronGeometry(.28),bm(WAIT));beacon.visible=false;g.add(beacon);
+    const roof=new THREE.Mesh(new THREE.ConeGeometry(.95,.6,4),lam(DONE));roof.rotation.y=Math.PI/4;roof.visible=false;g.add(roof);
+    const nm=lab(a.n,0x5b4a28);nm.position.set(x,.1,z+1.4);g.add(nm);
+    return {x,z,pad,floors:[],beacon,roof,path,sink:0,flash:0,count:0}});
+  function addFloor(i,instant){const b=B[i],f=new THREE.Mesh(new THREE.BoxGeometry(1.5,.4,1.5),lam(AGS[i].c));f.userData={rest:.35+b.floors.length*.5,t:instant?1:0};f.position.set(b.x,instant?f.userData.rest:f.userData.rest+4,b.z);g.add(f);b.floors.push(f)}
+  function sync(){B.forEach((b,i)=>{b.floors.forEach(f=>g.remove(f));b.floors=[];for(let k=0;k<M[i].n;k++)addFloor(i,true)})}sync();
+  return {root:g,cam:[9.5,9,9.5],look:[0,1.2,0],bg:0xf1e8d2,light:true,cap:'City: every agent builds a block, floor by floor; merged work lifts the PM tower',
+    update(t,dt){top.rotation.y=t;top.position.y=th+.7+Math.sin(t*2)*.1;tower.scale.y+=((th)-tower.scale.y)*.05;tower.position.y=tower.scale.y/2;
+      B.forEach((b,i)=>{const m=M[i];
+        b.floors.forEach((f,k)=>{const u=f.userData;if(u.t<1){u.t=Math.min(1,u.t+dt*1.6);const e=u.t,bounce=e<1?Math.abs(Math.cos(e*Math.PI*2.5))*(1-e)*1.2:0;f.position.y=u.rest+(1-e)*4*(1-e)+bounce*.2}
+          if(m.state==='merged'){b.sink=Math.min(1,b.sink+dt*.35);f.scale.y=Math.max(.01,1-b.sink);f.position.y=.1+f.userData.rest*(1-b.sink)}else{b.sink=0;f.scale.y=1}});
+        const top_=.1+b.floors.length*.5+.2;b.beacon.visible=m.state==='waiting';b.beacon.position.set(b.x,top_+.4+Math.sin(t*4)*.12,b.z);b.beacon.rotation.y=t*2;
+        b.roof.visible=m.state==='done';b.roof.position.set(b.x,top_+.1,b.z);
+        b.flash*=.96;b.path.material.opacity=b.flash*.8;b.path.position.set(b.x*.5,.07,b.z*.5);b.path.scale.set(1,1,1);b.path.rotation.y=Math.atan2(b.x,b.z)+Math.PI/2;b.path.geometry.dispose();b.path.geometry=new THREE.BoxGeometry(Math.hypot(b.x,b.z),.04,.5)})},
+    event(type,i){if(type==='commit'){M[i].n=Math.min(8,M[i].n+1);addFloor(i,false)}if(type==='merge'){B[i].flash=1;th+=.7}},reset(){th=3;B.forEach(b=>{b.sink=0});sync()}}}
+
+/* ---------- 4. Radar: agents are blips closing in on the PM ---------- */
+function radar(){const g=new THREE.Group(),flat=new THREE.Group();flat.rotation.x=-Math.PI/2;g.add(flat);
+  const ringM=()=>new THREE.MeshBasicMaterial({color:0x2dd4bf,transparent:true,opacity:.28,side:THREE.DoubleSide});
+  for(let r=1;r<=5;r++)flat.add(new THREE.Mesh(new THREE.RingGeometry(r-.012,r+.012,96),ringM()));
+  for(let a=0;a<12;a++){const l=lineTo(new THREE.Vector3(Math.cos(a/12*Math.PI*2)*.5,Math.sin(a/12*Math.PI*2)*.5,0),new THREE.Vector3(Math.cos(a/12*Math.PI*2)*5,Math.sin(a/12*Math.PI*2)*5,0),0x2dd4bf,.12);flat.add(l)}
+  const len=1.0,sweep=new THREE.Mesh(new THREE.RingGeometry(0,5,64,1,0,len),new THREE.MeshBasicMaterial({color:0x2dd4bf,transparent:true,opacity:.22,side:THREE.DoubleSide}));flat.add(sweep);
+  const edge=lineTo(new THREE.Vector3(),new THREE.Vector3(5,0,0),0x5eead4,.9);sweep.add(edge);edge.position.set(0,0,0);edge.rotation.z=len;
+  const core=new THREE.Mesh(new THREE.CircleGeometry(.45,32),bm(PM));flat.add(core);const cg=glow(PM,2.6);flat.add(cg);
+  const ang=[.6,2.0,3.6,5.1];
+  const Bl=AGS.map((a,i)=>{const dot=new THREE.Mesh(new THREE.CircleGeometry(.16,20),bm(a.c));flat.add(dot);const gl=glow(a.c,1.2);flat.add(gl);
+    const ping=new THREE.Mesh(new THREE.RingGeometry(.9,1,40),bm(WAIT,{transparent:true,opacity:0,side:THREE.DoubleSide}));flat.add(ping);
+    const nm=lab(a.n,a.c);nm.scale.set(1.5,.38,1);flat.add(nm);const trail=lineTo(new THREE.Vector3(),new THREE.Vector3(),DONE,0);flat.add(trail);
+    return {dot,gl,ping,nm,trail,r:5,flash:0,pt:0}});
+  let pulse=0;
+  return {root:g,cam:[0,8.5,6.5],look:[0,0,0],bg:0x071315,cap:'Radar: the sweep lights each agent; the closer to the PM, the closer it is to done',
+    update(t,dt){const a=t*1.1;sweep.rotation.z=a;core.scale.setScalar(1+pulse*.4);cg.scale.setScalar(2.6+pulse*2.5);pulse*=.95;
+      Bl.forEach((b,i)=>{const m=M[i],tr=m.state==='merged'?0:m.state==='done'?.7:4.6-3.7*m.p;b.r+=(tr-b.r)*.05;const an=ang[i]+Math.sin(t*.3+i)*.06;
+        const x=Math.cos(an)*b.r,y=Math.sin(an)*b.r;b.dot.position.set(x,y,.02);b.gl.position.set(x,y,.02);b.nm.position.set(x,y+.45,.02);
+        const diff=(((a+len)-an)%(Math.PI*2)+Math.PI*2)%(Math.PI*2),lit=diff<len*1.8?Math.exp(-diff*1.1):.18;
+        b.dot.material.color.set(m.state==='done'?DONE:AGS[i].c);b.gl.material.opacity=.25+lit*.75;b.gl.scale.setScalar(1+lit*.6);b.dot.visible=b.gl.visible=b.nm.visible=m.state!=='merged'||b.r>.3;
+        b.pt=(b.pt+dt*.9)%1;b.ping.position.set(x,y,.02);const on=m.state==='waiting';b.ping.material.opacity=on?(1-b.pt)*.8:0;b.ping.scale.setScalar(.3+b.pt*1.6);
+        b.flash*=.95;b.trail.material.opacity=b.flash;const p=b.trail.geometry.attributes.position;p.setXYZ(0,x,y,.02);p.setXYZ(1,0,0,.02);p.needsUpdate=true})},
+    event(type,i){if(type==='merge'){Bl[i].flash=1;pulse=1}},reset(){Bl.forEach(b=>b.r=5)}}}
+
+/* ---------- 5. Pipeline: work flows from the PM through lanes to main ---------- */
+function pipe(){const g=new THREE.Group(),X0=-4.4,L=8.8,Y=[1.9,.65,-.6,-1.85];
+  const pm=new THREE.Mesh(new THREE.SphereGeometry(.9,28,28),bm(PM));pm.position.set(-6,0,0);g.add(pm);const pg=glow(PM,4);pg.position.copy(pm.position);g.add(pg);const pl=lab('PM',PM);pl.position.set(-6,-1.4,0);g.add(pl);
+  const gate=new THREE.Mesh(new THREE.TorusGeometry(1.1,.07,12,48),bm(0x2dd4bf));gate.position.set(6,0,0);g.add(gate);const gg=glow(0x2dd4bf,3.2);gg.position.copy(gate.position);g.add(gg);const gl2=lab('main',0x2dd4bf);gl2.position.set(6,-1.6,0);g.add(gl2);
+  const Ls=AGS.map((a,i)=>{const y=Y[i];
+    const tube=new THREE.Mesh(new THREE.CylinderGeometry(.13,.13,L,12),bm(0x2a3166,{transparent:true,opacity:.7}));tube.rotation.z=Math.PI/2;tube.position.set(X0+L/2,y,0);g.add(tube);
+    const fill=new THREE.Mesh(new THREE.CylinderGeometry(.17,.17,1,12),bm(a.c));fill.rotation.z=Math.PI/2;g.add(fill);
+    const nm=lab(a.n,a.c);nm.position.set(X0-.4,y+.42,0);nm.scale.set(1.6,.4,1);g.add(nm);
+    const pk=[0,1,2,3].map(k=>{const s=glow(a.c,.6);s.userData.ph=k/4;g.add(s);return s});
+    const hold=new THREE.Mesh(new THREE.RingGeometry(.2,.3,24),bm(WAIT,{transparent:true,opacity:0,side:THREE.DoubleSide}));g.add(hold);
+    return {y,fill,pk,hold,fp:0}});
+  let pulse=0;
+  return {root:g,cam:[0,0,13],look:[0,0,0],bg:0x0b0d1a,cap:'Pipeline: each lane fills as the agent progresses; packets flow toward main',
+    update(t,dt){pg.scale.setScalar(4+Math.sin(t*2)*.2);gate.rotation.z=t*.5;gg.scale.setScalar(3.2+pulse*3);gate.scale.setScalar(1+pulse*.25);pulse*=.95;
+      Ls.forEach((l,i)=>{const m=M[i],tg=m.state==='merged'?0:m.state==='done'?1:m.p;l.fp+=(tg-l.fp)*.06;const len=Math.max(.001,L*l.fp);
+        l.fill.scale.y=len;l.fill.position.set(X0+len/2,l.y,0);l.fill.material.color.set(m.state==='done'?DONE:AGS[i].c);
+        const sp=m.state==='working'?.35:m.state==='done'?.15:0;
+        l.pk.forEach(s=>{s.userData.ph=(s.userData.ph+dt*sp)%1;s.position.set(X0+s.userData.ph*len,l.y,.05);s.visible=m.state!=='merged'&&len>.2;s.material.color.set(m.state==='done'?DONE:AGS[i].c)});
+        l.hold.position.set(X0+len,l.y,.05);l.hold.material.opacity=m.state==='waiting'?.5+.5*Math.sin(t*6):0;l.hold.scale.setScalar(1+(m.state==='waiting'?.3*Math.sin(t*6):0))})},
+    event(type,i){if(type==='merge')pulse=1;if(type==='commit'){const l=Ls[i];l.pk.forEach(s=>s.userData.ph=0)}},reset(){Ls.forEach(l=>l.fp=0)}}}
+
+const SCENES=[['Holo table',holo],['Neural',neural],['City',city],['Radar',radar],['Pipeline',pipe]].map(([n,f])=>({n,f,o:null}));
+let cur=0,mx=0,my=0;
+addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+function go(i){cur=i;const s=SCENES[i];if(!s.o)s.o=s.f();
+  while(S.children.length)S.remove(S.children[0]);S.add(s.o.root);
+  S.background=new THREE.Color(s.o.bg);document.body.classList.toggle('light',!!s.o.light);cap.textContent=s.o.cap;
+  document.querySelectorAll('#tabs button').forEach((b,k)=>b.classList.toggle('on',k===i))}
+SCENES.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+s.n;b.onclick=()=>go(i);document.getElementById('tabs').appendChild(b)});
+const sc=()=>SCENES[cur].o;
+const first=st=>M.findIndex(m=>m.state===st);
+e1.onclick=()=>{const i=first('working');if(i<0)return;M[i].p=Math.min(.95,M[i].p+.12);M[i].n++;sc().event('commit',i)};
+e2.onclick=()=>{const i=first('working');if(i<0)return;M[i].state='waiting';sc().event('wait',i)};
+e3.onclick=()=>{const i=first('waiting');if(i<0)return;M[i].state='working';sc().event('allow',i)};
+e4.onclick=()=>{const i=first('working');if(i<0)return;M[i].state='done';M[i].p=1;sc().event('done',i)};
+e5.onclick=()=>{const i=first('done');if(i<0)return;M[i].state='merged';sc().event('merge',i)};
+e6.onclick=()=>{resetModel();SCENES.forEach(s=>s.o&&s.o.reset())};
+go(0);window.go=go;
+const clk=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime,o=sc();
+  const c=o.cam;Cam.position.set(c[0]+mx*1.2,c[1]-my*.6,c[2]);Cam.lookAt(o.look[0],o.look[1],o.look[2]);
+  o.update(t,dt);R.render(S,Cam)})();
+</script></body></html>

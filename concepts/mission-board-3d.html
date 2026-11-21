@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D mission board — three.js concept</title>
+<style>
+html,body{margin:0;height:100%;background:#0e1018;color:#eceefb;font:14px system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#ui{position:fixed;left:16px;bottom:16px;right:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{background:#1c2140;color:#eceefb;border:1px solid #3d4580;border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit}
+button:hover{background:#2a3162}
+#cap{position:fixed;top:16px;left:16px;font-size:15px}
+#err{position:fixed;top:48px;left:16px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="cap">Mission board in 3D — move the mouse to tilt the view</div><div id="err"></div>
+<div id="ui"><button id="b1">Start next task</button><button id="b2">Needs approval</button><button id="b3">Allow</button><button id="b4">Finish task</button><button id="b5">Merge</button><button id="b6">Reset</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap'),say=t=>cap.textContent=t;
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available in this browser.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(45,2,.1,100);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix();Cam.position.z=Math.max(11,11*(1.7/Cam.aspect))}size();addEventListener('resize',size);
+
+const COLS=[{t:'Planned',c:0x94a3b8},{t:'Working',c:0x60a5fa},{t:'Needs you',c:0xfbbf24},{t:'Merged',c:0x34d399}];
+const CX=[-4.9,-1.65,1.65,4.9],CW=2.85,CH=1.3;
+const AG={claude:{c:'#f59e0b',l:'C'},gemini:{c:'#3b82f6',l:'G'},deepseek:{c:'#14b8a6',l:'D'}};
+const hex=n=>'#'+n.toString(16).padStart(6,'0');
+function rr(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
+function glowTex(){const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),r=g.createRadialGradient(64,64,0,64,64,64);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.3,'rgba(255,255,255,.3)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c)}
+const GT=glowTex();
+const glow=(col,s)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:col,blending:THREE.AdditiveBlending,transparent:true,depthWrite:false}));m.scale.set(s,s,1);return m};
+
+// columns: a faint slab and a header
+COLS.forEach((c,i)=>{
+  const slab=new THREE.Mesh(new THREE.PlaneGeometry(CW+.3,6.4),new THREE.MeshBasicMaterial({color:c.c,transparent:true,opacity:.06}));slab.position.set(CX[i],-.2,-.3);S.add(slab);
+  const cn=document.createElement('canvas');cn.width=512;cn.height=96;const g=cn.getContext('2d');g.font='600 40px system-ui,sans-serif';g.fillStyle=hex(c.c);g.textBaseline='middle';g.textAlign='center';g.fillText(c.t,256,48);
+  const h=new THREE.Mesh(new THREE.PlaneGeometry(2.8,.52),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(cn),transparent:true}));h.position.set(CX[i],3.35,0);S.add(h);
+});
+
+const TASKS=[['Theme and colours','feat/theme','claude'],['Slides 1 to 6','feat/slides','gemini'],['Charts','feat/charts','deepseek'],['Story page','feat/story','claude'],['Review pass','feat/review','gemini']];
+let cards=[],fx=[];
+function draw(k){
+  const g=k.ctx,s=k.st,col=s==='merged'?0x34d399:s==='needs'?0xfbbf24:s==='working'?0x60a5fa:0x94a3b8;
+  g.clearRect(0,0,570,274);
+  rr(g,6,6,558,262,26);g.fillStyle='#1a2040';g.fill();g.lineWidth=5;g.strokeStyle=hex(col);g.stroke();
+  g.fillStyle=AG[k.ag].c;g.beginPath();g.arc(52,58,28,0,7);g.fill();
+  g.fillStyle='#fff';g.font='700 30px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(AG[k.ag].l,52,59);
+  g.textAlign='left';g.fillStyle='#eceefb';g.font='600 34px system-ui,sans-serif';g.fillText(k.title,96,48);
+  g.fillStyle='#9aa3d6';g.font='500 26px ui-monospace,Consolas,monospace';g.fillText(k.branch,96,88);
+  const status={planned:'Ready to start',working:'Working…',needs:k.done?'Finished — ready to merge':'Wants to run a command',merged:'Merged into main'}[s];
+  g.fillStyle=hex(col);g.font='600 30px system-ui,sans-serif';g.fillText(status,30,150);
+  k.tex.needsUpdate=true;
+}
+function mk(t,i){
+  const cn=document.createElement('canvas');cn.width=570;cn.height=274;
+  const tex=new THREE.CanvasTexture(cn);tex.anisotropy=4;
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(CW,CH),new THREE.MeshBasicMaterial({map:tex,transparent:true}));
+  const halo=glow(0xfbbf24,4.2);halo.position.z=-.1;halo.material.opacity=0;mesh.add(halo);
+  const track=new THREE.Mesh(new THREE.PlaneGeometry(CW*.86,.09),new THREE.MeshBasicMaterial({color:0x2a3162}));track.position.set(0,-.38,.02);track.visible=false;mesh.add(track);
+  const bar=new THREE.Mesh(new THREE.PlaneGeometry(CW*.3,.09),new THREE.MeshBasicMaterial({color:0x60a5fa}));bar.position.set(0,-.38,.03);bar.visible=false;mesh.add(bar);
+  S.add(mesh);
+  const k={title:t[0],branch:t[1],ag:t[2],st:'planned',done:false,mesh,tex,ctx:cn.getContext('2d'),halo,track,bar,order:i,pos:new THREE.Vector3(CX[0],0,0),z:0};
+  draw(k);return k;
+}
+function colOf(k){return k.st==='planned'?0:k.st==='working'?1:k.st==='needs'?2:3}
+function layout(){
+  const n=[0,0,0,0];
+  cards.slice().sort((a,b)=>a.order-b.order).forEach(k=>{const c=colOf(k);k.target=new THREE.Vector3(CX[c],2.45-n[c]*1.5,0);n[c]++})
+}
+function reset(){
+  cards.forEach(k=>S.remove(k.mesh));cards=TASKS.map(mk);
+  cards.forEach((k,i)=>{k.order=i;k.mesh.position.set(CX[0],2.45-i*1.5,0)});
+  layout();cards.forEach(k=>k.mesh.position.copy(k.target));
+}
+function set(k,st,done){k.st=st;k.done=!!done;k.order=performance.now();draw(k);layout()}
+const first=(f)=>cards.filter(f).sort((a,b)=>a.order-b.order)[0];
+function burst(p){for(let i=0;i<26;i++){const s=glow(0x34d399,.5);s.position.copy(p);s.position.z=.2;s.userData={v:new THREE.Vector3((Math.random()-.5)*4,(Math.random()-.3)*4,Math.random()*2),t:0};S.add(s);fx.push(s)}}
+b1.onclick=()=>{const k=first(c=>c.st==='planned');if(!k){say('Nothing left to start');return}set(k,'working');say(k.branch+' starts: the card glides to Working')};
+b2.onclick=()=>{const k=first(c=>c.st==='working');if(!k){say('No working task');return}set(k,'needs',false);say(k.branch+' needs you: amber glow in the Needs you column')};
+b3.onclick=()=>{const k=first(c=>c.st==='needs'&&!c.done);if(!k){say('No approval waiting');return}set(k,'working');say('Allowed: back to Working')};
+b4.onclick=()=>{const k=first(c=>c.st==='working');if(!k){say('No working task');return}set(k,'needs',true);say(k.branch+' finished: ready to merge')};
+b5.onclick=()=>{const k=first(c=>c.st==='needs'&&c.done);if(!k){say('Nothing finished to merge');return}set(k,'merged');burst(new THREE.Vector3(CX[3],k.target.y,0));say(k.branch+' merged into main: it lands with a green burst')};
+b6.onclick=()=>{reset();say('Mission board in 3D — move the mouse to tilt the view')};
+reset();
+
+let mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+const clk=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime;
+  Cam.position.x+=((mx*1.6)-Cam.position.x)*.05;Cam.position.y+=((.6-my*.9)-Cam.position.y)*.05;Cam.lookAt(0,.2,0);
+  cards.forEach((k,i)=>{const m=k.mesh,d=m.position.distanceTo(k.target);
+    m.position.x+=(k.target.x-m.position.x)*.1;m.position.y+=(k.target.y-m.position.y)*.1;
+    const lift=Math.min(1.1,d*.35)+(k.st==='working'?Math.sin(t*1.5+i)*.05:0);m.position.z+=(lift-m.position.z)*.12;
+    m.rotation.y+=((-(m.position.x/10)*0.35)-m.rotation.y)*.1;m.rotation.x=Math.sin(t+i)*.02;
+    k.halo.material.opacity=k.st==='needs'&&!k.done?.35+.3*Math.sin(t*5):k.st==='needs'?.18:0;
+    k.track.visible=k.bar.visible=k.st==='working';if(k.st==='working')k.bar.position.x=Math.sin(t*2.2+i)*CW*.28});
+  for(let i=fx.length-1;i>=0;i--){const s=fx[i],u=s.userData;u.t+=dt;s.position.addScaledVector(u.v,dt);u.v.multiplyScalar(.96);s.material.opacity=Math.max(0,1-u.t/1.1);if(u.t>1.1){S.remove(s);fx.splice(i,1)}}
+  R.render(S,Cam)})();
+</script></body></html>

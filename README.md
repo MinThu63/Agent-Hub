@@ -1,4 +1,4 @@
-# Agent Graph
+# Agent Hub
 
 A git-graph UI for running parallel coding agents (Claude or Gemini CLI), each in its own git worktree.
 Pick a repo, start agents on separate branches, watch their commits appear on a

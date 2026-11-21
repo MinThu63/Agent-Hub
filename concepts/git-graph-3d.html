@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D git graph — three.js concept</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1020;color:#e6ecff;font:14px system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#ui{position:fixed;left:16px;bottom:16px;right:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{background:#16204a;color:#e6ecff;border:1px solid #3a4a8a;border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit}
+button:hover{background:#22306a}
+#cap{position:fixed;top:16px;left:16px;font-size:15px}
+#err{position:fixed;top:48px;left:16px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="cap">Git graph in 3D — drag to look around</div><div id="err"></div>
+<div id="ui"><button id="b1">Agent commits</button><button id="b2">Start a new agent</button><button id="b3">Merge a finished branch</button><button id="b4">Reset</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap'),say=t=>cap.textContent=t;
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available in this browser.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(48,2,.1,200);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+
+const STEP=1.2,LANE=1.7;
+const PALETTE=[0xe6ecff,0xf59e0b,0x38bdf8,0x2dd4bf,0xf472b6,0xa78bfa];
+function glowTex(){const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),r=g.createRadialGradient(64,64,0,64,64,64);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.3,'rgba(255,255,255,.3)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c)}
+const GT=glowTex();
+const glow=(col,s)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:col,blending:THREE.AdditiveBlending,transparent:true,depthWrite:false}));m.scale.set(s,s,1);return m};
+function label(text,col){const c=document.createElement('canvas');c.width=256;c.height=64;const g=c.getContext('2d');g.font='600 30px system-ui,sans-serif';g.fillStyle='#'+col.toString(16).padStart(6,'0');g.textBaseline='middle';g.fillText(text,6,32);
+const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));s.scale.set(2.4,.6,1);s.center.set(0,.5);return s}
+
+const world=new THREE.Group();S.add(world);
+// faint floor grid
+const grid=new THREE.GridHelper(60,60,0x1b2750,0x131c3c);grid.position.y=-.9;S.add(grid);
+
+let lanes,commits,anims,names;
+function laneZ(i){return (i-1)*LANE}
+function reset(){
+  while(world.children.length)world.remove(world.children[0]);
+  lanes=[];commits=[];anims=[];names=['main','feat/theme','feat/slides','feat/charts','feat/review'];
+  newLane(0);for(let i=0;i<4;i++)commit(0,true);
+  newLane(1);commit(1,true);commit(1,true);commit(1,true);
+  newLane(2);commit(2,true);commit(2,true);
+}
+function newLane(i,fromCommit){
+  const col=PALETTE[i%PALETTE.length],lab=label(names[i]||('feat/'+i),col);
+  lab.position.set(-2.2,0,laneZ(i));world.add(lab);
+  const rail=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1.5,-.9,laneZ(i)),new THREE.Vector3(40,-.9,laneZ(i))]),new THREE.LineBasicMaterial({color:col,transparent:true,opacity:.18}));world.add(rail);
+  let parent=null,x0=0;
+  if(i>0){const main=lanes[0].tip;parent=fromCommit||main;x0=parent.x+STEP}
+  lanes.push({i,col,tip:parent,x:x0,merged:false,edges:[],lab,rail});
+  return lanes[i];
+}
+function edge(a,b,col,lane){
+  const A=a.mesh.position,B=b.mesh.position,dx=Math.max(.6,(B.x-A.x)*.5);
+  const curve=new THREE.CubicBezierCurve3(A.clone(),A.clone().add(new THREE.Vector3(dx,0,0)),B.clone().sub(new THREE.Vector3(dx,0,0)),B.clone());
+  const tube=new THREE.Mesh(new THREE.TubeGeometry(curve,28,.045,6,false),new THREE.MeshBasicMaterial({color:col,transparent:true,opacity:.9}));
+  world.add(tube);lane.edges.push(tube);anims.push({t:0,d:.5,kind:'edge',obj:tube});tube.material.opacity=0;
+}
+function commit(li,instant,second){
+  const L=lanes[li],col=L.col;
+  let x=li===0?(L.tip?L.tip.x+STEP:0):Math.max(L.x,L.tip?L.tip.x+STEP:L.x);
+  if(second)x=Math.max(x,second.x+STEP);
+  const m=new THREE.Mesh(new THREE.SphereGeometry(.22,20,20),new THREE.MeshBasicMaterial({color:col}));
+  m.position.set(x,0,laneZ(li));const g=glow(col,1.5);m.add(g);world.add(m);
+  const c={x,lane:li,mesh:m,glow:g,parent:L.tip};
+  if(L.tip)edge(L.tip,c,col,L);
+  if(second)edge(second,c,L.col,lanes[second.lane]);
+  L.tip=c;L.x=x;commits.push(c);
+  if(!instant){m.scale.setScalar(.001);anims.push({t:0,d:.7,kind:'pop',obj:m,glow:g})}
+  return c;
+}
+function active(){return lanes.filter(l=>l.i>0&&!l.merged)}
+function agentCommits(){const a=active();if(!a.length){say('No active agents — start one');return}const L=a[Math.floor(Math.random()*a.length)];commit(L.i);say(L.lab&&names[L.i]+' made a commit: a node pops in')}
+function startAgent(){const i=lanes.length;if(i>=PALETTE.length*2){say('Enough lanes for a demo');return}names[i]=names[i]||'feat/task-'+i;newLane(i);const c=commit(i);say('New agent: a branch curves off main');}
+function merge(){
+  const a=active();if(!a.length){say('Nothing to merge');return}
+  const L=a[0],tip=L.tip;
+  const main=lanes[0],m=commit(0,false,tip);
+  L.merged=true;L.edges.forEach(e=>e.material.color.set(0x3a4a7a));L.rail.material.opacity=.06;
+  anims.push({t:0,d:1,kind:'flash',obj:m.glow});
+  say(names[L.i]+' merged into main: a bright curve sweeps in and the lane goes quiet');
+}
+b1.onclick=agentCommits;b2.onclick=startAgent;b3.onclick=merge;b4.onclick=()=>{reset();say('Git graph in 3D — drag to look around')};
+reset();
+
+let yaw=0,tyaw=0,drag=false,lx=0,focusX=4;
+cv.addEventListener('pointerdown',e=>{drag=true;lx=e.clientX});addEventListener('pointerup',()=>drag=false);
+addEventListener('pointermove',e=>{if(drag){tyaw+=(e.clientX-lx)*.005;lx=e.clientX}});
+const clk=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime;
+  const maxX=Math.max(...commits.map(c=>c.x));focusX+=((maxX/2)-focusX)*.04;
+  yaw+=(tyaw-yaw)*.08;const a=-.55+yaw+Math.sin(t*.15)*.12,r=13+maxX*.35;
+  Cam.position.set(focusX+Math.sin(a)*r*.55,5.2,Math.cos(a)*r);Cam.lookAt(focusX,0,0);
+  commits.forEach(c=>{const k=1+Math.sin(t*2+c.x)*.06;c.glow.scale.setScalar(1.5*k)});
+  for(let i=anims.length-1;i>=0;i--){const an=anims[i];an.t+=dt;const p=Math.min(an.t/an.d,1);
+    if(an.kind==='pop'){const s=p<.6?p/.6*1.35:1.35-(p-.6)/.4*.35;an.obj.scale.setScalar(Math.max(.001,s));an.glow.scale.setScalar(1.5+(1-p)*3)}
+    else if(an.kind==='edge'){an.obj.material.opacity=.9*p}
+    else if(an.kind==='flash'){an.obj.scale.setScalar(1.5+Math.sin(p*Math.PI)*4)}
+    if(p>=1)anims.splice(i,1)}
+  grid.position.x=Math.round(focusX/1)*1;
+  R.render(S,Cam)})();
+</script></body></html>

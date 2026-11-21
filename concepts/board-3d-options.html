@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board tab — Mesh-style 3D options</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;font:13px ui-monospace,Consolas,monospace;background:#0e0f11;color:#e8e9eb}
+body.light{background:#f5efe3;color:#1f1f1f}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#tabs{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px}
+#ui{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px}
+button{background:#16181bcc;color:#cfd3d8;border:1px solid #2f343b;border-radius:6px;padding:7px 11px;cursor:pointer;font:inherit}
+button:hover{background:#1f2227}button.on{background:#e8e9eb;color:#0e0f11;border-color:#e8e9eb}
+body.light button{background:#fffaf0cc;color:#1f1f1f;border-color:#d6c9ab}body.light button:hover{background:#efe6d2}body.light button.on{background:#1f1f1f;color:#f5efe3;border-color:#1f1f1f}
+#cap{position:fixed;top:54px;left:14px;max-width:62ch;color:#8b9097}body.light #cap{color:#7a6f5a}
+#err{position:fixed;top:80px;left:14px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="tabs"></div><div id="cap"></div><div id="err"></div>
+<div id="ui"><button id="e1">Start next task</button><button id="e2">Needs approval</button><button id="e3">Allow</button><button id="e4">Finish</button><button id="e5">Merge</button><button id="e6">Reset</button><button id="th" style="margin-left:auto">Light mode</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap');
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(50,2,.1,200);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+const PD={add:true,ink:0xffffff,wire:0xaab8cc,line:0x9fb4d0,sig:0xffffff,bg:'#0e0f11',txt:'#aab3bf',hot:'#ffffff',dim:'#6b7280'};
+const PL={add:false,ink:0x1f1f1f,wire:0x1f1f1f,line:0x1f1f1f,sig:0xa21caf,bg:'#f5efe3',txt:'#4a4234',hot:'#1f1f1f',dim:'#a39a86'};
+let P=PD,dark=true;
+const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+const bl=()=>P.add?THREE.AdditiveBlending:THREE.NormalBlending;
+const glow=(s,o)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:P.ink,blending:bl(),transparent:true,opacity:o,depthWrite:false}));m.scale.set(s,s,1);return m};
+const pulses=(n,sz)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));const p=new THREE.Points(g,new THREE.PointsMaterial({map:GT,size:sz,color:P.sig,transparent:true,blending:bl(),depthWrite:false}));p.frustumCulled=false;return p};
+const tag=(text,w,mode)=>{const c=document.createElement('canvas');c.width=320;c.height=64;const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));s.scale.set(w,w*.2,1);s.userData={c,t:null,m:null};setTag(s,text,mode);return s};
+function setTag(s,text,mode){const u=s.userData;if(u.t===text&&u.m===mode)return;u.t=text;u.m=mode;const g=u.c.getContext('2d');g.clearRect(0,0,320,64);g.font=(mode==='h'?'700 ':'500 ')+'26px ui-monospace,Consolas,monospace';g.fillStyle=mode==='h'?P.hot:mode==='d'?P.dim:P.txt;g.textAlign='center';g.textBaseline='middle';g.fillText(text,160,32);s.material.map.needsUpdate=true}
+const lineSeg=(a,b,o)=>new THREE.Line(new THREE.BufferGeometry().setFromPoints([a,b]),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:o}));
+const circleG=(r,n)=>{const p=[];for(let i=0;i<=(n||64);i++){const a=i/(n||64)*Math.PI*2;p.push(V(Math.cos(a)*r,Math.sin(a)*r,0))}return new THREE.BufferGeometry().setFromPoints(p)};
+
+const NAMES=['theme','slides','charts','story','review'];
+let TASKS;const resetTasks=()=>{TASKS=NAMES.map((n,i)=>({n,i,st:'planned',done:false,order:i}))};resetTasks();
+const colOf=t=>t.st==='planned'?0:t.st==='working'?1:t.st==='needs'?2:3;
+const COLX=[-4.7,-1.6,1.5,4.6];
+function layout(){const c=[0,0,0,0];TASKS.slice().sort((a,b)=>a.order-b.order).forEach(t=>{t.c=colOf(t);t.slot=c[t.c]++});return c}
+const stText=t=>t.st==='planned'?'ready':t.st==='working'?'working':t.st==='needs'?(t.done?'ready to merge':'needs you'):'merged';
+
+function taskVis(g){const dot=new THREE.Mesh(new THREE.SphereGeometry(.12,16,16),new THREE.MeshBasicMaterial({color:P.ink}));const halo=glow(1,.6),tg=tag('',1.9,'n'),st=tag('',1.5,'d'),pul=pulses(6,.26);g.add(dot,halo,tg,st,pul);return {dot,halo,tg,st,pul}}
+function statusFx(v,t,time,pos){const sw=t.st==='needs'&&!t.done?.5+.5*Math.sin(time*5):0,merged=t.st==='merged';
+  v.halo.scale.setScalar(merged?.6:1+sw*1.1+(t.st==='needs'&&t.done?.5:0));v.halo.material.opacity=merged?.2:(P.add?.5+sw*.5:.22+sw*.28);
+  setTag(v.tg,t.n,merged?'d':'n');setTag(v.st,stText(t),t.st==='needs'&&!t.done?'h':'d');
+  const pp=v.pul.geometry.attributes.position;for(let k=0;k<6;k++){const a=time*2.2+k*1.05;pp.setXYZ(k,pos.x+Math.cos(a)*.38,pos.y+Math.sin(a)*.38,pos.z)}pp.needsUpdate=true;v.pul.visible=t.st==='working'}
+
+/* A. Columns of points */
+function sColumns(){const g=new THREE.Group(),names=['Planned','Working','Needs you','Merged'],hd=[];
+  COLX.forEach((x,i)=>{g.add(lineSeg(V(x,2.9,0),V(x,-3.1,0),.22));const r=new THREE.Line(circleG(.2),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.5}));r.position.set(x,3.05,0);g.add(r);const h=tag(names[i],2.2,'n');h.position.set(x,3.6,0);g.add(h);hd.push(h)});
+  const N=TASKS.map(t=>{const v=taskVis(g);v.t=t;v.pos=V(COLX[0],2.2,0);return v});
+  return {root:g,cap:'Columns: each stage is a thin rail. A task is a point that rises along its rail, glides to the next column on an arc, and waits with a swell when it needs you. Merged points dim and settle.',
+    update(time){const c=layout();hd.forEach((h,i)=>setTag(h,names[i]+'  '+c[i],'n'));
+      N.forEach(v=>{const t=v.t,tx=COLX[t.c],ty=2.2-t.slot*1.15,d=Math.hypot(tx-v.pos.x,ty-v.pos.y);v.pos.x+=(tx-v.pos.x)*.08;v.pos.y+=(ty-v.pos.y)*.08;v.pos.z+=(Math.min(1.3,d*.35)-v.pos.z)*.1;
+        v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);v.tg.position.set(v.pos.x,v.pos.y+.42,v.pos.z);v.st.position.set(v.pos.x,v.pos.y-.4,v.pos.z);
+        v.dot.scale.setScalar(t.st==='merged'?.6:1);statusFx(v,t,time,v.pos)})},
+    event(){} }}
+
+/* B. Flow lanes between the PM and main */
+function sLanes(){const g=new THREE.Group(),SX=[-4.2,-1.4,1.6],PMX=-6.2,MX=6.2;
+  const wire=(r,d)=>new THREE.Mesh(new THREE.IcosahedronGeometry(r,d),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.4}));
+  const pm=wire(.55,1);pm.position.set(PMX,0,0);g.add(pm);const pg=glow(2.2,P.add?.5:.2);pg.position.copy(pm.position);g.add(pg);const pt=tag('PM',1.2,'n');pt.position.set(PMX,-1.1,0);g.add(pt);
+  const main=wire(.8,2);main.position.set(MX,0,0);g.add(main);const mg=glow(3,P.add?.5:.2);mg.position.copy(main.position);g.add(mg);const mt=tag('main',1.2,'n');mt.position.set(MX,-1.4,0);g.add(mt);
+  const names=['Planned','Working','Needs you'];SX.forEach((x,i)=>{const h=tag(names[i],2,'n');h.position.set(x,3.5,0);g.add(h);g.add(lineSeg(V(x,3.1,0),V(x,-3.1,0),.12))});
+  const N=TASKS.map(t=>{const y=2.4-t.i*1.2;g.add(lineSeg(V(PMX+.8,y,0),V(MX-1,y,0),.14));const v=taskVis(g);v.t=t;v.y=y;v.pos=V(SX[0],y,0);v.sig=pulses(8,.22);v.ph=[...Array(8)].map((_,k)=>k/8);g.add(v.sig);return v});
+  let pulse=0;
+  return {root:g,cap:'Lanes: the PM on the left, main on the right, one lane per task. A task slides along its lane with signals trailing from the PM. When merged it flows into the main sphere, which pulses.',
+    update(time,dt){layout();pm.rotation.y=time*.3;main.rotation.y=-time*.2;main.scale.setScalar(1+pulse*.25);mg.scale.setScalar(3+pulse*2.5);pulse*=.95;
+      N.forEach(v=>{const t=v.t,tx=t.st==='planned'?SX[0]:t.st==='working'?SX[1]:t.st==='needs'?SX[2]:MX,ty=t.st==='merged'?0:v.y;
+        v.pos.x+=(tx-v.pos.x)*.06;v.pos.y+=(ty-v.pos.y)*.06;const gone=t.st==='merged'&&Math.hypot(MX-v.pos.x,v.pos.y)<.35;
+        v.dot.visible=v.halo.visible=v.tg.visible=v.st.visible=!gone;if(t.st==='merged'&&gone&&!v.hit){v.hit=true;pulse=1}if(t.st!=='merged')v.hit=false;
+        v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);v.tg.position.set(v.pos.x,v.pos.y+.42,0);v.st.position.set(v.pos.x,v.pos.y-.4,0);statusFx(v,t,time,v.pos);
+        const sp=v.sig.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*.4)%1;sp.setXYZ(k,PMX+.8+(v.pos.x-PMX-.8)*v.ph[k],v.pos.y,0)});sp.needsUpdate=true;v.sig.visible=t.st==='working'&&!gone})},
+    event(type){}}}
+
+/* C. Wire cards */
+function sCards(){const g=new THREE.Group(),names=['Planned','Working','Needs you','Merged'],hd=[];
+  const per=s=>{s=((s%1)+1)%1*6.8;if(s<2.4)return[-1.2+s,.5];s-=2.4;if(s<1)return[1.2,.5-s];s-=1;if(s<2.4)return[1.2-s,-.5];s-=2.4;return[-1.2,-.5+s]};
+  COLX.forEach((x,i)=>{const h=tag(names[i],2.2,'n');h.position.set(x,3.6,0);g.add(h);hd.push(h)});
+  const N=TASKS.map(t=>{const cg=new THREE.Group();
+    const rect=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([V(-1.2,.5,0),V(1.2,.5,0),V(1.2,-.5,0),V(-1.2,-.5,0)]),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.5}));
+    const cp=new THREE.Points(new THREE.BufferGeometry().setFromPoints([V(-1.2,.5,0),V(1.2,.5,0),V(1.2,-.5,0),V(-1.2,-.5,0)]),new THREE.PointsMaterial({color:P.ink,size:.09}));
+    const tg=tag('',1.9,'n'),st=tag('',1.5,'d'),pul=pulses(8,.24);tg.position.set(0,.14,.01);st.position.set(0,-.2,.01);cg.add(rect,cp,tg,st,pul);g.add(cg);
+    return {t,cg,rect,cp,tg,st,pul,ph:[...Array(8)].map((_,k)=>k/8),pos:V(COLX[0],2,0)}});
+  return {root:g,cap:'Wire cards: each task is an outlined card. A signal runs around the border while it works, the corners swell when it needs you, and a merged card shrinks to a quiet outline.',
+    update(time,dt){const c=layout();hd.forEach((h,i)=>setTag(h,names[i]+'  '+c[i],'n'));
+      N.forEach(v=>{const t=v.t,tx=COLX[t.c],ty=2.1-t.slot*1.45,d=Math.hypot(tx-v.pos.x,ty-v.pos.y);v.pos.x+=(tx-v.pos.x)*.08;v.pos.y+=(ty-v.pos.y)*.08;v.pos.z+=(Math.min(1.5,d*.4)-v.pos.z)*.1;
+        v.cg.position.copy(v.pos);v.cg.rotation.y=-v.pos.x*.035;const m=t.st==='merged',sw=t.st==='needs'&&!t.done?.5+.5*Math.sin(time*5):0;
+        v.cg.scale.setScalar(m?.7:1);v.rect.material.opacity=m?.2:t.st==='planned'?.35:t.st==='needs'?.55+sw*.4:.6;v.cp.material.size=.09+sw*.12+(t.st==='needs'&&t.done?.06:0);
+        setTag(v.tg,t.n,m?'d':'n');setTag(v.st,stText(t),t.st==='needs'&&!t.done?'h':'d');
+        const pp=v.pul.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*.25)%1;const q=per(v.ph[k]);pp.setXYZ(k,q[0],q[1],.02)});pp.needsUpdate=true;v.pul.visible=t.st==='working'})},
+    event(){}}}
+
+const SCENES=[['Columns',sColumns],['Lanes',sLanes],['Wire cards',sCards]].map(([n,f])=>({n,f,o:null}));
+let cur=0,mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+const clk=new THREE.Clock();
+function go(i){cur=i;const s=SCENES[i];if(s.o)while(S.children.length)S.remove(S.children[0]);s.o=s.f();while(S.children.length)S.remove(S.children[0]);S.add(s.o.root);S.background=new THREE.Color(P.bg);cap.textContent=s.o.cap;
+  document.querySelectorAll('#tabs button').forEach((b,k)=>b.classList.toggle('on',k===i))}
+SCENES.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+s.n;b.onclick=()=>go(i);document.getElementById('tabs').appendChild(b)});
+const first=st=>TASKS.filter(t=>st==='done'?(t.st==='needs'&&t.done):st==='needs'?(t.st==='needs'&&!t.done):t.st===st).sort((a,b)=>a.order-b.order)[0];
+const mv=(t,st,done)=>{t.st=st;t.done=!!done;t.order=performance.now()};
+e1.onclick=()=>{const t=first('planned');if(t)mv(t,'working')};
+e2.onclick=()=>{const t=first('working');if(t)mv(t,'needs',false)};
+e3.onclick=()=>{const t=first('needs');if(t)mv(t,'working')};
+e4.onclick=()=>{const t=first('working');if(t)mv(t,'needs',true)};
+e5.onclick=()=>{const t=first('done');if(t)mv(t,'merged')};
+e6.onclick=()=>{resetTasks();go(cur)};
+th.onclick=()=>{dark=!dark;P=dark?PD:PL;document.body.classList.toggle('light',!dark);th.textContent=dark?'Light mode':'Dark mode';go(cur)};
+go(0);window.go=go;
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime,o=SCENES[cur].o;
+  Cam.position.set(mx*1.1,.3-my*.6,Math.max(11,12.4/Cam.aspect));Cam.lookAt(0,0,0);o.update(t,dt);R.render(S,Cam)})();
+</script></body></html>

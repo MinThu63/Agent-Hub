@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>All agents tab — more 3D options</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;font:13px ui-monospace,Consolas,monospace;background:#0e0f11;color:#e8e9eb}
+body.light{background:#f5efe3;color:#1f1f1f}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#tabs{position:fixed;top:12px;left:12px;display:flex;flex-wrap:wrap;gap:6px;z-index:3}
+#ui{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;z-index:3}
+button{background:#16181bd9;color:#cfd3d8;border:1px solid #2f343b;border-radius:6px;padding:7px 11px;cursor:pointer;font:inherit}
+button:hover{background:#1f2227}button.on{background:#e8e9eb;color:#0e0f11;border-color:#e8e9eb}
+body.light button{background:#fffaf0d9;color:#1f1f1f;border-color:#d6c9ab}body.light button:hover{background:#efe6d2}body.light button.on{background:#1f1f1f;color:#f5efe3;border-color:#1f1f1f}
+#cap{position:fixed;top:54px;left:14px;max-width:56ch;color:#8b9097;z-index:3;font-size:12px}body.light #cap{color:#7a6f5a}
+#lbl{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2}
+.tg{position:absolute;left:0;top:0;white-space:nowrap;font-size:12px;color:#aab3bf;text-align:center;text-shadow:0 0 6px var(--bgc)}
+.tg.sm{font-size:11px;color:#6b7280}.tg.hot{color:#fff;font-weight:700}.tg.off{color:#4a566e}
+.tg.pj{font:600 13px "Segoe UI",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#e8e9eb}
+.tg.hd{font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:#8b9097}
+.tg i{font-style:normal;background:#e8e9eb;color:#0e0f11;border-radius:9px;padding:0 6px;margin-left:6px;font-weight:700;font-size:11px}
+body.light .tg{color:#4a4234}body.light .tg.sm{color:#7a6f5a}body.light .tg.hot{color:#1f1f1f}body.light .tg.pj{color:#1f1f1f}body.light .tg.hd{color:#7a6f5a}body.light .tg.off{color:#a39a86}
+body.light .tg i{background:#1f1f1f;color:#f5efe3}
+#inbox{position:fixed;right:12px;top:12px;width:290px;max-height:60vh;overflow:auto;z-index:3;background:#16181bf2;border:1px solid #2f343b;border-radius:12px;padding:10px 12px}
+body.light #inbox{background:#fffaf0f2;border-color:#d6c9ab}
+#inbox h4{margin:0 0 6px;font:600 12px "Segoe UI",system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#8b9097}
+.it{border-top:1px solid #2f343b;padding:8px 0}.it:first-of-type{border-top:0}body.light .it{border-color:#e0d5bd}
+.it b{display:block;font-size:12px}.it code{display:block;color:#8b9097;margin:3px 0 6px;font-size:11px;white-space:normal}
+.it button{padding:3px 10px;font-size:11px;margin-right:6px}.it .pri{background:#e8e9eb;color:#0e0f11}body.light .it .pri{background:#1f1f1f;color:#f5efe3}
+.none{color:#8b9097;font-size:12px}
+#err{position:fixed;top:80px;left:14px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="tabs"></div><div id="cap"></div><div id="err"></div><div id="lbl"></div><div id="inbox"></div>
+<div id="ui"><button id="e1">Needs approval</button><button id="e2">Allow</button><button id="e3">Finish</button><button id="e4">Start an agent</button><button id="e6">Reset</button><button id="th" style="margin-left:auto">Light mode</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap'),lbl=document.getElementById('lbl'),inbox=document.getElementById('inbox');
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(50,2,.1,300);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+const V=(x,y,z)=>new THREE.Vector3(x,y,z),rnd=()=>Math.random()*2-1;
+const PD={add:true,ink:0xffffff,wire:0xaab8cc,line:0x9fb4d0,sig:0xffffff,idle:0x6b7280,bg:'#0e0f11',h0:.5,h1:.5,hIdle:.25};
+const PL={add:false,ink:0x1f1f1f,wire:0x1f1f1f,line:0x1f1f1f,sig:0xa21caf,idle:0xa39a86,bg:'#f5efe3',h0:.22,h1:.28,hIdle:.12};
+let P=PD,dark=true;
+const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+const bl=()=>P.add?THREE.AdditiveBlending:THREE.NormalBlending;
+const glow=(s,o)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:P.ink,blending:bl(),transparent:true,opacity:o,depthWrite:false}));m.scale.set(s,s,1);return m};
+const pulses=(n,sz)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));const p=new THREE.Points(g,new THREE.PointsMaterial({map:GT,size:sz,color:P.sig,transparent:true,blending:bl(),depthWrite:false}));p.frustumCulled=false;return p};
+const wireS=(r,d)=>new THREE.Mesh(new THREE.IcosahedronGeometry(r,d),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.4}));
+const lineMat=o=>new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:o});
+
+/* ---------- sample data: projects with agents ---------- */
+let PJ,EXTRA;
+function seed(){EXTRA=0;PJ=[{n:'newApp',a:[['feat/theme','running'],['feat/slides','waiting'],['feat/charts','done'],['feat/story','idle']]},{n:'demo-repo',a:[['feat/api','running'],['feat/api-tests','running'],['fix/login','waiting']]},{n:'IDARE',a:[['feat/deck-assemble','idle'],['feat/deck-product','idle'],['feat/deck-product2','done']]}]
+  .map((p,pi)=>({n:p.n,pi,a:p.a.map(([br,st],k)=>({br,st,p:pi,k,boost:0,req:st==='waiting'?'Run: npm test':''}))}))}
+const all=()=>PJ.flatMap(p=>p.a);
+const first=st=>all().find(a=>a.st===st);
+function evWait(){const a=first('running');if(a){a.st='waiting';a.req='Run: node build.js';afterChange()}}
+function evAllow(){const a=first('waiting');if(a){a.st='running';a.req='';afterChange()}}
+function evFinish(){const a=first('running');if(a){a.st='done';afterChange()}}
+function evStart(){const p=PJ[(EXTRA++)%PJ.length];p.a.push({br:'feat/task-'+EXTRA,st:'running',p:p.pi,k:p.a.length,boost:0,req:''});rebuild()}
+function decide(a,ok){a.st=ok?'running':'idle';a.req='';afterChange()}
+function afterChange(){renderInbox()}
+function renderInbox(){const w=all().filter(a=>a.st==='waiting');
+  inbox.innerHTML='<h4>Needs you · '+w.length+'</h4>'+(w.length?'':'<div class="none">Nothing is waiting. Approvals from any project show up here.</div>')+'';
+  w.forEach(a=>{const d=document.createElement('div');d.className='it';d.innerHTML=`<b>${PJ[a.p].n} · ${a.br}</b><code>wants to ${a.req}</code>`;
+    const ok=document.createElement('button');ok.textContent='Allow';ok.className='pri';ok.onclick=()=>decide(a,true);const no=document.createElement('button');no.textContent='Deny';no.onclick=()=>decide(a,false);d.append(ok,no);inbox.appendChild(d)})}
+
+/* ---------- label helpers ---------- */
+const vv=V(0,0,0);
+const lab=(cls,text)=>{const d=document.createElement('div');d.className='tg '+cls;d.textContent=text||'';lbl.appendChild(d);return d};
+function place(el,x,y,z,dx,dy){vv.set(x,y,z).project(Cam);const W=innerWidth,H=innerHeight;el.style.transform=`translate(${(vv.x*.5+.5)*W+(dx||0)}px,${(-vv.y*.5+.5)*H+(dy||0)}px) translate(-50%,-50%)`;el.style.opacity=vv.z<1?1:0}
+const ST={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
+
+/* ---------- shared bits for the new scenes ---------- */
+const placeL=(el,x,y,z,dx,dy)=>{vv.set(x,y,z).project(Cam);const W=innerWidth,H=innerHeight;el.style.transform=`translate(${(vv.x*.5+.5)*W+(dx||0)}px,${(-vv.y*.5+.5)*H+(dy||0)}px) translate(0,-50%)`;el.style.opacity=vv.z<1?1:0};
+const dotOf=()=>new THREE.Mesh(new THREE.SphereGeometry(.12,16,16),new THREE.MeshBasicMaterial({color:P.ink}));
+function aFx(v,a,t){const idle=a.st==='idle',sw=a.st==='waiting'?.5+.5*Math.sin(t*5):0;
+  v.halo.scale.setScalar(idle?.7:1+sw*1.1+(a.st==='done'?.5:0)+a.boost*.6);v.halo.material.opacity=idle?P.hIdle:P.h0+sw*P.h1;v.dot.material.color.set(idle?P.idle:P.ink);a.boost*=.97;return sw}
+function setLabels(v,a){if(v.tg){v.tg.className='tg'+(a.st==='idle'?' off':'');v.st.className='tg sm'+(a.st==='waiting'?' hot':'')+(a.st==='idle'?' off':'');if(v.st.textContent!==ST[a.st])v.st.textContent=ST[a.st]}}
+const short=b=>b.length>20?b.slice(0,19)+'…':b;
+const badgeHtml=p=>{const w=p.a.filter(a=>a.st==='waiting').length;return p.a.filter(a=>a.st==='running').length+' working'+(w?`<i>${w}</i>`:'')};
+
+/* ---------- D. Neuron: you are the cell body, projects branch into agent tips ---------- */
+function sNeuron(){const g=new THREE.Group(),n=PJ.length,SO=V(-7.4,0,0);
+  const soma=wireS(.95,2);soma.position.copy(SO);g.add(soma);const sg=glow(4,P.add?.5:.2);sg.position.copy(SO);g.add(sg);const sn=lab('pj','you');
+  const trees=PJ.map((p,pi)=>{const yy=((n-1)/2-pi)*3.7,B=V(-1.8,yy*.85,rnd()*.6);
+    const trunk=new THREE.CubicBezierCurve3(SO.clone().add(V(.9,0,0)),V(-5.6,yy*.2,rnd()),V(-3.6,yy*.7,rnd()),B);
+    const tl=new THREE.Line(new THREE.BufferGeometry().setFromPoints(trunk.getPoints(40)),lineMat(.45));g.add(tl);
+    for(let k=0;k<5;k++){const t0=.15+Math.random()*.7,q=trunk.getPoint(t0),tw=new THREE.QuadraticBezierCurve3(q,q.clone().add(V(rnd()*.8,rnd()*.9,rnd()*.5)),q.clone().add(V(rnd()*1.4,rnd()*1.5,rnd()*.8)));g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(tw.getPoints(12)),lineMat(.16)))}
+    const node=wireS(.28,1);node.position.copy(B);g.add(node);const ng=glow(1.3,P.add?.5:.2);ng.position.copy(B);g.add(ng);
+    const nm=lab('pj',p.n),bd=lab('hd','');
+    const ags=p.a.map((a,k)=>{const m=p.a.length,L=V(3.4+(k%2)*1.2,B.y+(k-(m-1)/2)*1.15,rnd()*.5),mid=B.clone().lerp(L,.5).add(V(0,rnd()*.5,rnd()*.5)),br=new THREE.QuadraticBezierCurve3(B.clone(),mid,L.clone());
+      const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(br.getPoints(30)),lineMat(.35));g.add(l);
+      for(let k2=0;k2<2;k2++){const q=br.getPoint(.4+k2*.3),tw=new THREE.QuadraticBezierCurve3(q,q.clone().add(V(rnd()*.5,rnd()*.5,0)),q.clone().add(V(rnd()*.9,rnd()*.9,rnd()*.4)));g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(tw.getPoints(10)),lineMat(.14)))}
+      const v={a,dot:dotOf(),halo:glow(1,.6),pul:pulses(5,.28),L,br,l,ph:[...Array(5)].map((_,i)=>i/5),tg:lab('',short(a.br)),st:lab('sm','')};v.dot.position.copy(L);v.halo.position.copy(L);g.add(v.dot,v.halo,v.pul);return v});
+    return {p,B,trunk,tl,node,ng,nm,bd,ags}});
+  return {g,cap:'Neuron: you are the cell body on the left. Each project is a dendrite that branches toward its agents, which sit at the tips. Working agents send signals back toward you; a waiting agent fires strongly until you answer.',
+    cam:t=>({p:V(mx*1.5+2.4,-my*.8,Math.max(15,26/Cam.aspect)),l:V(2.4,0,0)}),
+    update(t,dt){soma.rotation.y=t*.15;const wAll=all().filter(a=>a.st==='waiting').length;sg.scale.setScalar(4+(wAll?.5+.4*Math.sin(t*5):0));place(sn,SO.x,-1.7,0);
+      trees.forEach(T=>{const w=T.p.a.filter(a=>a.st==='waiting').length;T.node.rotation.y=-t*.4;T.ng.scale.setScalar(1.3+(w?.3*Math.sin(t*5)+.3:0));T.tl.material.opacity=w?.8:.45;
+        T.ags.forEach(v=>{const a=v.a;aFx(v,a,t);const sp=a.st==='running'?.35:a.st==='waiting'?.8:a.st==='done'?.1:0;v.l.material.opacity=a.st==='idle'?.1:a.st==='waiting'?.7:.35;
+          const pp=v.pul.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*(sp+a.boost*.6))%1;const u=v.ph[k],q=u<.55?v.br.getPoint(1-u/.55):T.trunk.getPoint(1-(u-.55)/.45);pp.setXYZ(k,q.x,q.y,q.z)});pp.needsUpdate=true;v.pul.visible=sp>0||a.boost>.05;
+          setLabels(v,a);place(v.tg,v.L.x,v.L.y+.42,v.L.z);place(v.st,v.L.x,v.L.y-.34,v.L.z)});
+        T.nm.textContent=T.p.n;place(T.nm,T.B.x,T.B.y+.8,T.B.z);T.bd.innerHTML=badgeHtml(T.p);place(T.bd,T.B.x,T.B.y-.75,T.B.z)})}}}
+
+/* ---------- E. Terrain: each project is a hill; its agents stand on it ---------- */
+function sTerrain(){const g=new THREE.Group(),n=PJ.length,ROWS=38,COLS=76,XM=9.5,ZM=5.6,rows=[],rip=[];let clk0=0;
+  const bgc=new THREE.Color(P.bg),ink=new THREE.Color(P.line),colAt=f=>{const c=bgc.clone().lerp(ink,f);return c};
+  for(let r=0;r<ROWS;r++){const z=-ZM+r/(ROWS-1)*ZM*2,pos=new Float32Array(COLS*3),col=new Float32Array(COLS*3);
+    for(let c=0;c<COLS;c++){const x=-XM+c/(COLS-1)*XM*2;pos[c*3]=x;pos[c*3+2]=z;const f=.18+.82*Math.exp(-(x*x/90+z*z/36)),cc=colAt(P.add?f:Math.min(1,f*1.1));col[c*3]=cc.r;col[c*3+1]=cc.g;col[c*3+2]=cc.b}
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+    const l=new THREE.Line(geo,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.85}));g.add(l);rows.push({l,pos,z})}
+  const HC=PJ.map((p,pi)=>({p,x:(pi-(n-1)/2)*6.4,z:0})),nameL=HC.map(h=>lab('pj',h.p.n)),badge=HC.map(()=>lab('hd',''));
+  const ags=HC.map(h=>h.p.a.map((a,k)=>{const m=h.p.a.length,an=k/m*Math.PI*2+.6,v={a,dot:dotOf(),halo:glow(1,.6),ax:h.x+Math.cos(an)*1.9,az:Math.sin(an)*1.5,tg:lab('',short(a.br)),st:lab('sm','')};g.add(v.dot,v.halo);return v}));
+  const H=(x,z,t)=>{let y=.08*Math.sin(x*.6+t*.4)*Math.cos(z*.7+t*.3);
+    HC.forEach(h=>{const run=h.p.a.filter(a=>a.st==='running').length,act=.45+run*.4+h.p.a.filter(a=>a.st==='waiting').length*.15,d2=(x-h.x)*(x-h.x)+(z-h.z)*(z-h.z);y+=act*Math.exp(-d2/3.2)});
+    for(const r of rip){const age=t-r.t0;if(age<0||age>r.life)continue;const rad=r.sp*age,d=Math.hypot(x-r.x,z-r.z),e=d-rad;y+=r.amp*Math.exp(-e*e/.5)*Math.exp(-age*r.dec)*Math.cos(e*3)}return y};
+  const nextWait=new Map();
+  return {g,cap:'Terrain: a quiet line landscape where each project is a hill. The more agents are working, the taller the hill. Agents stand on their hill, and a waiting agent sends out steady ripples across the land until you answer.',
+    cam:t=>({p:V(mx*1.2+2.2,5.6-my*.9,Math.max(18,30/Cam.aspect)),l:V(2.2,.2,0)}),
+    update(t,dt){for(let i=rip.length-1;i>=0;i--)if(t-rip[i].t0>rip[i].life)rip.splice(i,1);
+      ags.forEach((list,pi)=>list.forEach(v=>{const a=v.a;if(a.st==='waiting'&&t>(nextWait.get(a)||0)){nextWait.set(a,t+1.1);rip.push({x:v.ax,z:v.az,t0:t,amp:.32,sp:1.7,life:3,dec:.9})}if(a.boost>.9&&!v.rp){v.rp=true;rip.push({x:v.ax,z:v.az,t0:t,amp:.6,sp:3,life:3.5,dec:.7})}if(a.boost<.5)v.rp=false}));
+      rows.forEach(r=>{for(let c=0;c<COLS;c++)r.pos[c*3+1]=H(r.pos[c*3],r.z,t);r.l.geometry.attributes.position.needsUpdate=true});
+      ags.forEach(list=>list.forEach(v=>{const a=v.a,y=H(v.ax,v.az,t)+.18;v.dot.position.set(v.ax,y,v.az);v.halo.position.copy(v.dot.position);aFx(v,a,t);setLabels(v,a);place(v.tg,v.ax,y+.55,v.az);place(v.st,v.ax,y-.1,v.az,0,18)}));
+      HC.forEach((h,i)=>{place(nameL[i],h.x,-.2,ZM*.55,0,24);badge[i].innerHTML=badgeHtml(h.p);place(badge[i],h.x,-.2,ZM*.55,0,44)})},
+    event(type){}}}
+
+/* ---------- F. Frames: one floating wire window per project ---------- */
+function sFrames(){const g=new THREE.Group(),n=PJ.length,FW=5.4,FH=4.2;
+  const fr=PJ.map((p,pi)=>{const k=pi-(n-1)/2,grp=new THREE.Group();grp.position.set(k*6.4,0,-Math.abs(k)*1.4);grp.rotation.y=-k*.22;g.add(grp);
+    const rect=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([V(-FW/2,FH/2,0),V(FW/2,FH/2,0),V(FW/2,-FH/2,0),V(-FW/2,-FH/2,0)]),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.5}));grp.add(rect);
+    const cp=new THREE.Points(new THREE.BufferGeometry().setFromPoints([V(-FW/2,FH/2,0),V(FW/2,FH/2,0),V(FW/2,-FH/2,0),V(-FW/2,-FH/2,0)]),new THREE.PointsMaterial({color:P.ink,size:.1}));grp.add(cp);
+    const pane=new THREE.Mesh(new THREE.PlaneGeometry(FW,FH),new THREE.MeshBasicMaterial({color:P.add?0xffffff:0x1f1f1f,transparent:true,opacity:P.add?.025:.03,depthWrite:false,side:THREE.DoubleSide}));pane.position.z=-.02;grp.add(pane);
+    const core=wireS(.5,1);core.position.set(0,-.1,0);grp.add(core);const cg=glow(2.2,P.add?.5:.2);cg.position.copy(core.position);grp.add(cg);
+    const nm=lab('pj',p.n),bd=lab('hd','');
+    const ags=p.a.map((a,j)=>{const m=p.a.length,an=j/m*Math.PI*2+.5,pos=V(Math.cos(an)*1.9,Math.sin(an)*1.25-.1,.2),v={a,dot:dotOf(),halo:glow(1,.6),pul:pulses(5,.26),pos,ph:[...Array(5)].map((_,i)=>i/5),curves:[],lines:[],tg:lab('',short(a.br)),st:lab('sm','')};
+      v.dot.position.copy(pos);v.halo.position.copy(pos);grp.add(v.dot,v.halo,v.pul);
+      for(let q=0;q<3;q++){const dir=pos.clone().sub(core.position).normalize().add(V(rnd()*.5,rnd()*.5,rnd()*.3)).normalize().multiplyScalar(.5),att=core.position.clone().add(dir),mid=pos.clone().lerp(att,.5).add(V(rnd()*.5,rnd()*.5,rnd()*.3)),cu=new THREE.QuadraticBezierCurve3(pos.clone(),mid,att);v.curves.push(cu);const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(cu.getPoints(24)),lineMat(.3));grp.add(l);v.lines.push(l)}
+      return v});
+    return {p,grp,rect,cp,core,cg,nm,bd,ags}});
+  return {g,cap:'Frames: every project is a floating wire window with its own small Mesh inside, arranged in a gentle arc. The frame border and corners pulse when something inside needs you, and the view sways so you can see the depth.',
+    cam:t=>({p:V(mx*1.8+2.6+Math.sin(t*.25)*.9,.8-my*.8,Math.max(15,25/Cam.aspect)),l:V(2.6,0,-.6)}),
+    update(t,dt){g.updateMatrixWorld(true);fr.forEach(f=>{const w=f.p.a.filter(a=>a.st==='waiting').length,sw=w?.5+.5*Math.sin(t*5):0;f.core.rotation.y=t*.3;f.cg.scale.setScalar(2.2+(w?.3*sw+.3:0));f.rect.material.opacity=.45+(w?.45*sw:0);f.cp.material.size=.1+(w?.12*sw:0);
+        f.ags.forEach(v=>{const a=v.a;aFx(v,a,t);const sp=a.st==='running'?.4:a.st==='done'?.1:0,pp=v.pul.geometry.attributes.position;v.ph.forEach((q,k)=>{v.ph[k]=(q+dt*(sp+a.boost*.6))%1;const c=v.curves[k%3].getPoint(v.ph[k]);pp.setXYZ(k,c.x,c.y,c.z)});pp.needsUpdate=true;v.pul.visible=sp>0||a.boost>.05;v.lines.forEach(l=>l.material.opacity=a.st==='idle'?.1:a.st==='waiting'?.5:.3);
+          setLabels(v,a);const wp=f.grp.localToWorld(v.pos.clone());place(v.tg,wp.x,wp.y+.42,wp.z);place(v.st,wp.x,wp.y-.34,wp.z)});
+        const top=f.grp.localToWorld(V(0,FH/2+.45,0));place(f.nm,top.x,top.y,top.z);f.bd.innerHTML=badgeHtml(f.p);const bt=f.grp.localToWorld(V(0,-FH/2-.4,0));place(f.bd,bt.x,bt.y,bt.z)})}}}
+
+/* ---------- G. Skyline: each agent is a wire cube stacked on its project ---------- */
+function sSkyline(){const g=new THREE.Group(),n=PJ.length,BY=-3;
+  const cols=PJ.map((p,pi)=>{const x=(pi-(n-1)/2)*5.6,base=wireS(.5,1);base.position.set(x,BY,0);g.add(base);const bg=glow(2.2,P.add?.5:.2);bg.position.copy(base.position);g.add(bg);
+    const top=BY+1.2+p.a.length*1.15;g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(x,BY+.5,0),V(x,top,0)]),lineMat(.28)));
+    const nm=lab('pj',p.n),bd=lab('hd','');const sig=pulses(8,.26);g.add(sig);
+    const ags=p.a.map((a,k)=>{const y=BY+1.3+k*1.15,box=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(.62,.62,.62)),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.7}));box.position.set(x,y,0);g.add(box);
+      const v={a,box,dot:dotOf(),halo:glow(1,.6),x,y,tg:lab('',short(a.br)),st:lab('sm','')};v.dot.scale.setScalar(.7);v.dot.position.set(x,y,0);v.halo.position.copy(v.dot.position);g.add(v.dot,v.halo);return v});
+    return {p,x,base,bg,nm,bd,sig,ph:[...Array(8)].map((_,i)=>i/8),ags,top}});
+  return {g,cap:'Skyline: each project is a tower. The PM sphere is at the base and every agent is a wire cube stacked above it. Busy cubes spin, a waiting cube swells and shivers, a finished one holds still and bright, and signals climb the tower.',
+    cam:t=>{const a=Math.sin(t*.15)*.35+mx*.4;return {p:V(Math.sin(a)*4+2.2,1.2-my*1.0,Math.max(14,22/Cam.aspect)),l:V(2.2,-.4,0)}},
+    update(t,dt){cols.forEach(c=>{c.base.rotation.y=t*.3;const w=c.p.a.filter(a=>a.st==='waiting').length;c.bg.scale.setScalar(2.2+(w?.3*Math.sin(t*5)+.3:0));
+        const run=c.p.a.some(a=>a.st==='running'),sp=w?.7:run?.3:0,pp=c.sig.geometry.attributes.position;c.ph.forEach((f,k)=>{c.ph[k]=(f+dt*sp)%1;pp.setXYZ(k,c.x,BY+.5+(c.top-BY-.5)*c.ph[k],0)});pp.needsUpdate=true;c.sig.visible=sp>0;
+        c.ags.forEach(v=>{const a=v.a,sw=aFx(v,a,t);const spin=a.st==='running'?1.1:a.st==='waiting'?.2:a.st==='done'?.12:0;v.box.rotation.y+=dt*spin;v.box.rotation.x+=dt*spin*.4;
+          v.box.position.set(v.x+(a.st==='waiting'?Math.sin(t*30)*.02:0),v.y,0);v.box.scale.setScalar(a.st==='waiting'?1+sw*.25:a.st==='done'?1.08:1);v.box.material.opacity=a.st==='idle'?.2:a.st==='done'?1:.7;v.box.material.color.set(a.st==='idle'?P.idle:P.ink);
+          setLabels(v,a);placeL(v.tg,v.x,v.y+.12,0,26);placeL(v.st,v.x,v.y-.14,0,26)});
+        place(c.nm,c.x,BY-.95,0);c.bd.innerHTML=badgeHtml(c.p);place(c.bd,c.x,BY-1.45,0)})}}}
+
+const SCENES=[['Neuron',sNeuron],['Terrain',sTerrain],['Frames',sFrames],['Skyline',sSkyline]];
+let cur=0,SC=null,mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+function rebuild(){S.children.slice().forEach(o=>S.remove(o));lbl.innerHTML='';SC=SCENES[cur][1]();S.add(SC.g);S.background=new THREE.Color(P.bg);document.documentElement.style.setProperty('--bgc',P.bg);cap.textContent=SC.cap;renderInbox();
+  document.querySelectorAll('#tabs button').forEach((b,k)=>b.classList.toggle('on',k===cur))}
+SCENES.forEach(([n],i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+n;b.onclick=()=>{cur=i;rebuild()};document.getElementById('tabs').appendChild(b)});
+e1.onclick=evWait;e2.onclick=evAllow;e3.onclick=evFinish;e4.onclick=evStart;e6.onclick=()=>{seed();rebuild()};
+th.onclick=()=>{dark=!dark;P=dark?PD:PL;document.body.classList.toggle('light',!dark);th.textContent=dark?'Light mode':'Dark mode';rebuild()};
+seed();rebuild();window.go=i=>{cur=i;rebuild()};
+const clk=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime;const cm=SC.cam(t);Cam.position.lerp(cm.p,.08);Cam.lookAt(cm.l);SC.update(t,dt);R.render(S,Cam)})();
+</script></body></html>

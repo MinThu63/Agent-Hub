@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>All agents tab — Mesh-style 3D options</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;font:13px ui-monospace,Consolas,monospace;background:#0e0f11;color:#e8e9eb}
+body.light{background:#f5efe3;color:#1f1f1f}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#tabs{position:fixed;top:12px;left:12px;display:flex;flex-wrap:wrap;gap:6px;z-index:3}
+#ui{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;z-index:3}
+button{background:#16181bd9;color:#cfd3d8;border:1px solid #2f343b;border-radius:6px;padding:7px 11px;cursor:pointer;font:inherit}
+button:hover{background:#1f2227}button.on{background:#e8e9eb;color:#0e0f11;border-color:#e8e9eb}
+body.light button{background:#fffaf0d9;color:#1f1f1f;border-color:#d6c9ab}body.light button:hover{background:#efe6d2}body.light button.on{background:#1f1f1f;color:#f5efe3;border-color:#1f1f1f}
+#cap{position:fixed;top:54px;left:14px;max-width:56ch;color:#8b9097;z-index:3;font-size:12px}body.light #cap{color:#7a6f5a}
+#lbl{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2}
+.tg{position:absolute;left:0;top:0;white-space:nowrap;font-size:12px;color:#aab3bf;text-align:center;text-shadow:0 0 6px var(--bgc)}
+.tg.sm{font-size:11px;color:#6b7280}.tg.hot{color:#fff;font-weight:700}.tg.off{color:#4a566e}
+.tg.pj{font:600 13px "Segoe UI",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#e8e9eb}
+.tg.hd{font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:#8b9097}
+.tg i{font-style:normal;background:#e8e9eb;color:#0e0f11;border-radius:9px;padding:0 6px;margin-left:6px;font-weight:700;font-size:11px}
+body.light .tg{color:#4a4234}body.light .tg.sm{color:#7a6f5a}body.light .tg.hot{color:#1f1f1f}body.light .tg.pj{color:#1f1f1f}body.light .tg.hd{color:#7a6f5a}body.light .tg.off{color:#a39a86}
+body.light .tg i{background:#1f1f1f;color:#f5efe3}
+#inbox{position:fixed;right:12px;top:12px;width:290px;max-height:60vh;overflow:auto;z-index:3;background:#16181bf2;border:1px solid #2f343b;border-radius:12px;padding:10px 12px}
+body.light #inbox{background:#fffaf0f2;border-color:#d6c9ab}
+#inbox h4{margin:0 0 6px;font:600 12px "Segoe UI",system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#8b9097}
+.it{border-top:1px solid #2f343b;padding:8px 0}.it:first-of-type{border-top:0}body.light .it{border-color:#e0d5bd}
+.it b{display:block;font-size:12px}.it code{display:block;color:#8b9097;margin:3px 0 6px;font-size:11px;white-space:normal}
+.it button{padding:3px 10px;font-size:11px;margin-right:6px}.it .pri{background:#e8e9eb;color:#0e0f11}body.light .it .pri{background:#1f1f1f;color:#f5efe3}
+.none{color:#8b9097;font-size:12px}
+#err{position:fixed;top:80px;left:14px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="tabs"></div><div id="cap"></div><div id="err"></div><div id="lbl"></div><div id="inbox"></div>
+<div id="ui"><button id="e1">Needs approval</button><button id="e2">Allow</button><button id="e3">Finish</button><button id="e4">Start an agent</button><button id="e6">Reset</button><button id="th" style="margin-left:auto">Light mode</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap'),lbl=document.getElementById('lbl'),inbox=document.getElementById('inbox');
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(50,2,.1,300);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+const V=(x,y,z)=>new THREE.Vector3(x,y,z),rnd=()=>Math.random()*2-1;
+const PD={add:true,ink:0xffffff,wire:0xaab8cc,line:0x9fb4d0,sig:0xffffff,idle:0x6b7280,bg:'#0e0f11',h0:.5,h1:.5,hIdle:.25};
+const PL={add:false,ink:0x1f1f1f,wire:0x1f1f1f,line:0x1f1f1f,sig:0xa21caf,idle:0xa39a86,bg:'#f5efe3',h0:.22,h1:.28,hIdle:.12};
+let P=PD,dark=true;
+const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+const bl=()=>P.add?THREE.AdditiveBlending:THREE.NormalBlending;
+const glow=(s,o)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:P.ink,blending:bl(),transparent:true,opacity:o,depthWrite:false}));m.scale.set(s,s,1);return m};
+const pulses=(n,sz)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));const p=new THREE.Points(g,new THREE.PointsMaterial({map:GT,size:sz,color:P.sig,transparent:true,blending:bl(),depthWrite:false}));p.frustumCulled=false;return p};
+const wireS=(r,d)=>new THREE.Mesh(new THREE.IcosahedronGeometry(r,d),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.4}));
+const lineMat=o=>new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:o});
+
+/* ---------- sample data: projects with agents ---------- */
+let PJ,EXTRA;
+function seed(){EXTRA=0;PJ=[{n:'newApp',a:[['feat/theme','running'],['feat/slides','waiting'],['feat/charts','done'],['feat/story','idle']]},{n:'demo-repo',a:[['feat/api','running'],['feat/api-tests','running'],['fix/login','waiting']]},{n:'IDARE',a:[['feat/deck-assemble','idle'],['feat/deck-product','idle'],['feat/deck-product2','done']]}]
+  .map((p,pi)=>({n:p.n,pi,a:p.a.map(([br,st],k)=>({br,st,p:pi,k,boost:0,req:st==='waiting'?'Run: npm test':''}))}))}
+const all=()=>PJ.flatMap(p=>p.a);
+const first=st=>all().find(a=>a.st===st);
+function evWait(){const a=first('running');if(a){a.st='waiting';a.req='Run: node build.js';afterChange()}}
+function evAllow(){const a=first('waiting');if(a){a.st='running';a.req='';afterChange()}}
+function evFinish(){const a=first('running');if(a){a.st='done';afterChange()}}
+function evStart(){const p=PJ[(EXTRA++)%PJ.length];p.a.push({br:'feat/task-'+EXTRA,st:'running',p:p.pi,k:p.a.length,boost:0,req:''});rebuild()}
+function decide(a,ok){a.st=ok?'running':'idle';a.req='';afterChange()}
+function afterChange(){renderInbox()}
+function renderInbox(){const w=all().filter(a=>a.st==='waiting');
+  inbox.innerHTML='<h4>Needs you · '+w.length+'</h4>'+(w.length?'':'<div class="none">Nothing is waiting. Approvals from any project show up here.</div>')+'';
+  w.forEach(a=>{const d=document.createElement('div');d.className='it';d.innerHTML=`<b>${PJ[a.p].n} · ${a.br}</b><code>wants to ${a.req}</code>`;
+    const ok=document.createElement('button');ok.textContent='Allow';ok.className='pri';ok.onclick=()=>decide(a,true);const no=document.createElement('button');no.textContent='Deny';no.onclick=()=>decide(a,false);d.append(ok,no);inbox.appendChild(d)})}
+
+/* ---------- label helpers ---------- */
+const vv=V(0,0,0);
+const lab=(cls,text)=>{const d=document.createElement('div');d.className='tg '+cls;d.textContent=text||'';lbl.appendChild(d);return d};
+function place(el,x,y,z,dx,dy){vv.set(x,y,z).project(Cam);const W=innerWidth,H=innerHeight;el.style.transform=`translate(${(vv.x*.5+.5)*W+(dx||0)}px,${(-vv.y*.5+.5)*H+(dy||0)}px) translate(-50%,-50%)`;el.style.opacity=vv.z<1?1:0}
+const ST={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
+
+/* ---------- agent visual shared by all scenes ---------- */
+function agentVis(g,a,core,R0,noLabels){
+  const dot=new THREE.Mesh(new THREE.SphereGeometry(.12,16,16),new THREE.MeshBasicMaterial({color:P.ink})),halo=glow(1,.6),pul=pulses(6,.28);g.add(dot,halo,pul);
+  const v={a,dot,halo,pul,ph:[...Array(6)].map((_,i)=>i/6),curves:[],lines:[],pos:V(0,0,0)};
+  if(!noLabels){v.tg=lab('', a.br.length>20?a.br.slice(0,19)+'…':a.br);v.st=lab('sm','')}
+  return v}
+function linkAgent(g,v,from,to,R0){ // dendrites from the agent to the surface of its centre
+  v.curves.forEach((c,i)=>{});v.lines.forEach(l=>{g.remove(l);l.geometry.dispose()});v.curves=[];v.lines=[];
+  for(let k=0;k<3;k++){const dir=from.clone().sub(to).normalize().add(V(rnd()*.6,rnd()*.6,rnd()*.6)).normalize().multiplyScalar(R0),att=to.clone().add(dir),mid=from.clone().lerp(att,.5).add(V(rnd()*.7,rnd()*.7,rnd()*.7));
+    const cu=new THREE.QuadraticBezierCurve3(from.clone(),mid,att);v.curves.push(cu);const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(cu.getPoints(28)),lineMat(.3));g.add(l);v.lines.push(l)}}
+function fxAgent(v,t,dt,posOverride){
+  const a=v.a,run=a.st==='running',sw=a.st==='waiting'?.5+.5*Math.sin(t*5):0,idle=a.st==='idle';
+  v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);
+  v.halo.scale.setScalar(idle?.7:1+sw*1.1+(a.st==='done'?.5:0)+a.boost*.6);v.halo.material.opacity=idle?P.hIdle:P.h0+sw*P.h1;v.dot.material.color.set(idle?P.idle:P.ink);a.boost*=.97;
+  const sp=run?.4:a.st==='done'?.1:0,pp=v.pul.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*(sp+a.boost*.6))%1;if(v.curves.length){const c=v.curves[k%v.curves.length].getPoint(v.ph[k]);pp.setXYZ(k,c.x,c.y,c.z)}});pp.needsUpdate=true;v.pul.visible=sp>0||a.boost>.05;
+  v.lines.forEach(l=>l.material.opacity=idle?.1:a.st==='done'?.55:a.st==='waiting'?.5:.3);
+  if(v.tg){const hot=a.st==='waiting';v.tg.className='tg'+(idle?' off':'');v.st.className='tg sm'+(hot?' hot':'')+(idle?' off':'');if(v.st.textContent!==ST[a.st])v.st.textContent=ST[a.st]}}
+
+/* ---------- A. Clusters: one Mesh per project, side by side ---------- */
+function sClusters(){const g=new THREE.Group(),n=PJ.length,cl=[];
+  PJ.forEach((p,pi)=>{const cx=(pi-(n-1)/2)*7.6,core=wireS(.62,1);core.position.set(cx,0,0);g.add(core);const cg=glow(2.6,P.add?.5:.2);cg.position.copy(core.position);g.add(cg);
+    const nm=lab('pj',p.n),badge=lab('hd','');const vs=p.a.map((a,k)=>{const v=agentVis(g,a);const an=k/p.a.length*Math.PI*2+.5+pi*.8,r=3.0+(k%2)*.5;v.pos.set(cx+Math.cos(an)*r,Math.sin(an*1.3)*1.0,Math.sin(an)*1.1);linkAgent(g,v,v.pos,core.position,.62);return v});
+    cl.push({p,cx,core,cg,nm,badge,vs})});
+  return {g,cap:'Clusters: every project is its own small Mesh. The PM wire sphere sits in the middle with its agents around it, so you can compare all teams at a glance. Waiting agents swell, and the badge counts approvals.',
+    cam:t=>({p:V(mx*1.6+3.2,1.4-my*.8,Math.max(17,30/Cam.aspect)),l:V(3.2,0,0)}),
+    update(t,dt){cl.forEach(c=>{c.core.rotation.y=t*.3;const w=c.p.a.filter(a=>a.st==='waiting').length;c.cg.scale.setScalar(2.6+(w?.4*Math.sin(t*5)+.4:0));
+        c.vs.forEach(v=>{fxAgent(v,t,dt);});place(c.nm,c.cx,-3.2,0);c.badge.innerHTML=(c.p.a.filter(a=>a.st==='running').length)+' working'+(w?`<i>${w}</i>`:'');place(c.badge,c.cx,-3.75,0);
+        c.vs.forEach(v=>{place(v.tg,v.pos.x,v.pos.y+.5,v.pos.z);place(v.st,v.pos.x,v.pos.y-.42,v.pos.z)})})}}}
+
+/* ---------- B. Hub: a Mesh of Meshes with you at the centre ---------- */
+function sHub(){const g=new THREE.Group(),n=PJ.length;
+  const hub=wireS(1.05,2),hg=glow(4.2,P.add?.5:.2);g.add(hub,hg);const hn=lab('pj','you');
+  const ps=PJ.map((p,pi)=>{const an=pi/n*Math.PI*2+Math.PI/2,pos=V(Math.cos(an)*6.4,Math.sin(an)*3.1,Math.sin(an)*1.0),core=wireS(.5,1);core.position.copy(pos);g.add(core);const cg=glow(2.1,P.add?.5:.2);cg.position.copy(pos);g.add(cg);
+    const nm=lab('pj',p.n),badge=lab('hd','');
+    const curves=[],lines=[];for(let k=0;k<4;k++){const dir=pos.clone().normalize().multiplyScalar(-1).add(V(rnd()*.5,rnd()*.5,rnd()*.5)).normalize().multiplyScalar(.5),a0=pos.clone().add(dir),dir2=pos.clone().normalize().add(V(rnd()*.4,rnd()*.4,rnd()*.4)).normalize().multiplyScalar(1.05),b0=dir2;
+      const mid=a0.clone().lerp(b0,.5).add(V(rnd()*.9,rnd()*.9,rnd()*.9)),cu=new THREE.QuadraticBezierCurve3(a0,mid,b0);curves.push(cu);const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(cu.getPoints(34)),lineMat(.3));g.add(l);lines.push(l)}
+    const sig=pulses(8,.3);g.add(sig);
+    const vs=p.a.map((a,k)=>{const v=agentVis(g,a);const aa=k/p.a.length*Math.PI*2+pi,r=1.5+(k%2)*.3;v.pos.set(pos.x+Math.cos(aa)*r,pos.y+Math.sin(aa)*r*.8,pos.z+Math.sin(aa*1.3)*.5);linkAgent(g,v,v.pos,pos,.5);return v});
+    return {p,pos,core,cg,nm,badge,curves,lines,sig,ph:[...Array(8)].map((_,i)=>i/8),vs}});
+  return {g,cap:'Hub: a Mesh of Meshes. You are the large core in the middle and each project hangs off it on its own dendrites. When a project has an agent waiting, signals flow along its link toward you.',
+    cam:t=>{const a=t*.1+mx*.6;return {p:V(Math.sin(a)*3.5+2.6,2.2-my*1.2,Math.max(14,23/Cam.aspect)),l:V(2.6,0,0)}},
+    update(t,dt){hub.rotation.y=t*.15;const wAll=all().filter(a=>a.st==='waiting').length;hg.scale.setScalar(4.2+(wAll?.5+.4*Math.sin(t*5):0));place(hn,0,-1.75,0);
+      ps.forEach(c=>{c.core.rotation.y=-t*.3;const w=c.p.a.filter(a=>a.st==='waiting').length,run=c.p.a.some(a=>a.st==='running');
+        const sp=w?.7:run?.12:0,pp=c.sig.geometry.attributes.position;c.ph.forEach((f,k)=>{c.ph[k]=(f+dt*sp)%1;const q=c.curves[k%4].getPoint(1-c.ph[k]);pp.setXYZ(k,q.x,q.y,q.z)});pp.needsUpdate=true;c.sig.visible=sp>0;c.lines.forEach(l=>l.material.opacity=w?.6:.25);
+        c.cg.scale.setScalar(2.1+(w?.35*Math.sin(t*5)+.35:0));c.vs.forEach(v=>fxAgent(v,t,dt));
+        place(c.nm,c.pos.x,c.pos.y-1.35,c.pos.z);c.badge.innerHTML=c.p.a.filter(a=>a.st==='running').length+' working'+(w?`<i>${w}</i>`:'');place(c.badge,c.pos.x,c.pos.y-1.85,c.pos.z);
+        c.vs.forEach(v=>{place(v.tg,v.pos.x,v.pos.y+.42,v.pos.z);place(v.st,v.pos.x,v.pos.y-.36,v.pos.z)})})}}}
+
+/* ---------- C. Project lanes: rows are projects, columns are stages ---------- */
+function sLanes(){const g=new THREE.Group(),n=PJ.length,SXS={running:-2.4,waiting:.9,done:4.2,idle:7.3},PMX=-6.4,names=[['running','Working'],['waiting','Needs you'],['done','Done'],['idle','Stopped']];
+  const hd=names.map(([k,t])=>{const d=lab('hd',t);return {k,d,t}});names.forEach(([k])=>g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(SXS[k]-1.3,3.4,0),V(SXS[k]-1.3,-3.6,0)]),lineMat(.1))));
+  const rows=PJ.map((p,pi)=>{const y=((n-1)/2-pi)*2.3,core=wireS(.42,1);core.position.set(PMX,y,0);g.add(core);const cg=glow(1.8,P.add?.5:.2);cg.position.copy(core.position);g.add(cg);
+    g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(PMX+.6,y,0),V(9,y,0)]),lineMat(.12)));const nm=lab('pj',p.n);
+    const vs=p.a.map(a=>{const v=agentVis(g,a);v.sig=pulses(6,.22);g.add(v.sig);v.ph2=[...Array(6)].map((_,i)=>i/6);v.y=y;return v});return {p,y,core,cg,nm,vs}});
+  return {g,cap:'Project lanes: one row per project, one column per stage, in the same style as the Board. The PM of each project is on the left, and its agents sit in the stage they are in right now.',
+    cam:t=>({p:V(3.4+mx*1.3,-my*.7,Math.max(15,25/Cam.aspect)),l:V(3.4,0,0)}),
+    update(t,dt){hd.forEach(h=>{const c=all().filter(a=>a.st===h.k).length;h.d.textContent=h.t+'  '+c;place(h.d,SXS[h.k],3.7,0)});
+      rows.forEach(r=>{r.core.rotation.y=t*.3;const cnt={};r.vs.forEach(v=>{const st=v.a.st,i=(cnt[st]=(cnt[st]||0));cnt[st]++;const tx=SXS[st]+(i%2?1.5:0)+Math.floor(i/2)*.0,ty=r.y+(i%2?-.4:0);v.pos.x+=(tx-v.pos.x)*.07;v.pos.y+=(ty-v.pos.y)*.07;if(v.pos.lengthSq()<1e-6){v.pos.set(PMX,r.y,0)}
+          fxAgent(v,t,dt);v.pul.visible=false;const sp=v.sig.geometry.attributes.position;v.ph2.forEach((f,k)=>{v.ph2[k]=(f+dt*.4)%1;sp.setXYZ(k,PMX+.6+(v.pos.x-PMX-.6)*v.ph2[k],v.pos.y,0)});sp.needsUpdate=true;v.sig.visible=v.a.st==='running';
+          place(v.tg,v.pos.x,v.pos.y+.45,0);place(v.st,v.pos.x,v.pos.y-.4,0)});
+        const w=r.p.a.filter(a=>a.st==='waiting').length;r.cg.scale.setScalar(1.8+(w?.3*Math.sin(t*5)+.3:0));r.nm.innerHTML=r.p.n+(w?`<i>${w}</i>`:'');place(r.nm,PMX,r.y-.95,0)})}}}
+
+const SCENES=[['Clusters',sClusters],['Hub',sHub],['Project lanes',sLanes]];
+let cur=0,SC=null,mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+function rebuild(){S.children.slice().forEach(o=>S.remove(o));lbl.innerHTML='';SC=SCENES[cur][1]();S.add(SC.g);S.background=new THREE.Color(P.bg);document.documentElement.style.setProperty('--bgc',P.bg);cap.textContent=SC.cap;renderInbox();
+  document.querySelectorAll('#tabs button').forEach((b,k)=>b.classList.toggle('on',k===cur))}
+SCENES.forEach(([n],i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+n;b.onclick=()=>{cur=i;rebuild()};document.getElementById('tabs').appendChild(b)});
+e1.onclick=evWait;e2.onclick=evAllow;e3.onclick=evFinish;e4.onclick=evStart;e6.onclick=()=>{seed();rebuild()};
+th.onclick=()=>{dark=!dark;P=dark?PD:PL;document.body.classList.toggle('light',!dark);th.textContent=dark?'Light mode':'Dark mode';rebuild()};
+seed();rebuild();window.go=i=>{cur=i;rebuild()};
+const clk=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime;const cm=SC.cam(t);Cam.position.lerp(cm.p,.08);Cam.lookAt(cm.l);SC.update(t,dt);R.render(S,Cam)})();
+</script></body></html>

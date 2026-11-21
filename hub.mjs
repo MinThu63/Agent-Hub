@@ -1,4 +1,4 @@
-// Agent Graph hub: ONE page, MANY projects.
+// Agent Hub: ONE page, MANY projects.
 // Each project runs in its own server.mjs process (so agents, PMs and worktrees can never mix across
 // projects). The hub serves the page, keeps the project list, and routes every message to the right project.
 // Usage: node hub.mjs [path-to-project ...] [port]      (port defaults to 3000)
@@ -19,7 +19,9 @@ const args = process.argv.slice(2);
 const portArg = args.find(a => /^\d{2,5}$/.test(a));
 const PORT = Number(portArg || process.env.PORT || 3000);
 const repoArgs = args.filter(a => a !== portArg);
-const STORE_DIR = path.join(HERE, '.agent-graph');
+const STORE_DIR = process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub');
+// one-time migration of data from the old folder name
+try { const old = path.join(HERE, '.agent-graph'); if (!process.env.AGENT_HUB_DATA && fs.existsSync(old) && !fs.existsSync(STORE_DIR)) fs.renameSync(old, STORE_DIR); } catch {}
 const STORE = path.join(STORE_DIR, 'projects.json');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -55,12 +57,12 @@ async function firstCommit(top) {
   try {
     fs.mkdirSync(path.dirname(ex), { recursive: true });
     const cur = fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '';
-    if (!cur.includes('# added by Agent Graph')) fs.appendFileSync(ex, `${cur && !cur.endsWith('\n') ? '\n' : ''}# added by Agent Graph: keeps secrets and junk out of the first commit\n${EXCLUDES.join('\n')}\n`);
+    if (!cur.includes('# added by Agent Hub') && !cur.includes('# added by Agent Graph')) fs.appendFileSync(ex, `${cur && !cur.endsWith('\n') ? '\n' : ''}# added by Agent Hub: keeps secrets and junk out of the first commit\n${EXCLUDES.join('\n')}\n`);
   } catch {}
   await git(top, ['add', '-A']);
   const id = []; // use the user's own Git identity if they have one; otherwise a neutral one just for this commit
-  if (!(await git(top, ['config', 'user.name']).catch(() => ''))) id.push('-c', 'user.name=Agent Graph');
-  if (!(await git(top, ['config', 'user.email']).catch(() => ''))) id.push('-c', 'user.email=agent-graph@localhost');
+  if (!(await git(top, ['config', 'user.name']).catch(() => ''))) id.push('-c', 'user.name=Agent Hub');
+  if (!(await git(top, ['config', 'user.email']).catch(() => ''))) id.push('-c', 'user.email=agent-hub@localhost');
   await git(top, [...id, 'commit', '-q', '--allow-empty', '-m', 'Initial commit']);
 }
 
@@ -126,7 +128,7 @@ async function startProject(pr) {
   pr.status = 'starting'; pr.error = ''; pr.state = null; broadcastProjects();
   pr.port = await freePort();
   const proc = spawn(process.execPath, [SERVER, pr.path, String(pr.port)],
-    { env: { ...process.env, AGENT_GRAPH_PARENT: String(process.pid) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    { env: { ...process.env, AGENT_HUB_PARENT: String(process.pid) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   pr.proc = proc; let tail = '';
   const onData = d => { tail = (tail + d).slice(-800); };
   proc.stdout.on('data', onData); proc.stderr.on('data', onData);
@@ -201,4 +203,4 @@ for (const s of [...saved, ...repoArgs.map(p => ({ path: p }))]) {
     const id = idOf(path.resolve(s.path)); if (!projects.has(id)) projects.set(id, { id, path: path.resolve(s.path), name: s.name || path.basename(s.path), status: 'offline', error: e.message, restarts: 99 });
   }
 }
-server.listen(PORT, '127.0.0.1', () => console.log(`Agent Graph hub → http://localhost:${PORT}  (${projects.size} project${projects.size === 1 ? '' : 's'})`));
+server.listen(PORT, '127.0.0.1', () => console.log(`Agent Hub → http://localhost:${PORT}  (${projects.size} project${projects.size === 1 ? '' : 's'})`));

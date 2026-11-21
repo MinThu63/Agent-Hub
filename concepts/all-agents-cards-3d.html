@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>All agents — 3D versions of the card-per-project design</title>
+<style>
+:root{--bg:#0e0f11;--panel:#16181b;--line:#26292e;--text:#e8e9eb;--dim:#8b9097;--run:#60a5fa;--wait:#fbbf24;--ring-wait:#f59e0b;--done:#4ade80;--idle:#6b7280;--card:#1c1f23;--t-wait:#3a2a0e;--on-need:#fbbf24;--ask-bg:#33270f;--inbox-line:#6a4a14;--inbox-code:#4a3512;--ok-bg:#12301d;--no-bg:#3d1a24;--danger:#fb7185;--hover:#ffffff12;--pri:#e8e9eb;--on-pri:#0e0f11;--glow:#ffffff;--shadow:0 16px 40px #000a;--sphere:0xffffff}
+body.light{--bg:#f5efe3;--panel:#fffaf0;--line:#e0d5bd;--text:#2b2417;--dim:#7a6f5a;--run:#1d4ed8;--wait:#b45309;--ring-wait:#d97706;--done:#15803d;--idle:#9a8f78;--card:#ffffff;--t-wait:#fde9c0;--on-need:#7c3a06;--ask-bg:#fffbef;--inbox-line:#e9c98a;--inbox-code:#fff7e0;--ok-bg:#f3f9ee;--no-bg:#fdf3f2;--danger:#b91c1c;--hover:#2b24170d;--pri:#2b2417;--on-pri:#f5efe3;--glow:#a21caf;--shadow:0 14px 34px #2b241733}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;overflow:auto}
+h2,h3{margin:0}
+#bg{position:fixed;inset:0;width:100%;height:100%;display:none;pointer-events:none;z-index:0}
+body.v4 #bg{display:block}
+#top{position:sticky;top:0;z-index:20;display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+button{font:inherit;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 11px;cursor:pointer}
+button:hover{border-color:var(--text)}button.on{background:var(--pri);color:var(--on-pri);border-color:var(--pri)}
+button.ok{color:var(--done);border-color:var(--done);background:var(--ok-bg)}button.no{color:var(--danger);border-color:var(--danger);background:var(--no-bg)}
+#top .sp{flex:1}
+#wrap{position:relative;z-index:1;padding:16px 22px 60px;max-width:1500px;margin:0 auto}
+#wrap h2{font:600 22px Georgia,"Times New Roman",serif}.sub{color:var(--dim);margin:2px 0 14px}
+#cap{color:var(--dim);font-size:12px;margin:0 0 12px}
+.inbox{background:var(--ask-bg);border:1px solid var(--inbox-line);border-radius:14px;padding:12px 16px;margin-bottom:16px}
+.inbox h3{font:600 16px Georgia,serif;color:var(--on-need);margin-bottom:8px}.inbox.clear{background:var(--ok-bg);border-color:var(--done)}.inbox.clear h3{color:var(--done)}
+.irow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 0}.irow code{background:var(--inbox-code);border-radius:6px;padding:1px 7px;font:12px ui-monospace,Consolas,monospace}
+#cards{position:relative}
+.pc{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.pc.attn{border-color:var(--ring-wait)}
+.ph{display:flex;align-items:center;gap:10px}.ph b{flex:1;font:600 20px Georgia,serif}.badge{background:#d97706;color:#451a03;border-radius:999px;font-weight:700;font-size:12px;padding:1px 8px}
+.path{color:var(--dim);font:11px ui-monospace,Consolas,monospace;margin:-4px 0 4px}
+.ac{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;cursor:pointer}.ac:hover{border-color:var(--text)}
+.ct{display:flex;gap:8px;align-items:center}.ct b{flex:1;min-width:0;font:600 14px Georgia,serif;overflow:hidden;text-overflow:ellipsis}
+.av{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font:700 11px system-ui;color:#fff;flex:none}
+.pill{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:1px 9px;color:var(--dim);white-space:nowrap}
+.p-running{color:var(--run);border-color:var(--run)}.p-waiting{color:var(--wait);border-color:var(--ring-wait)}.p-done{color:var(--done);border-color:var(--done)}.p-idle{color:var(--idle)}
+.cs{color:var(--dim);font-size:12px;margin:4px 0}.cs.wait{color:var(--wait)}.req{display:flex;gap:8px;margin-top:6px}
+.pm .muted{color:var(--dim);font-size:12px}
+/* layouts */
+#cards.flat{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;align-items:start}
+/* 1. cover-flow */
+#cards.flow{height:690px;perspective:1700px;perspective-origin:50% 30%}
+#cards.flow .track{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .15s}
+#cards.flow .pc{position:absolute;left:50%;top:10px;width:350px;transition:transform .55s cubic-bezier(.2,.8,.2,1),opacity .4s,box-shadow .4s;box-shadow:var(--shadow)}
+#cards.flow .pc.side{cursor:pointer}
+/* 3. deck */
+#cards.deck{height:900px;perspective:1500px;perspective-origin:50% 0}
+#cards.deck .track{position:absolute;inset:0;transform-style:preserve-3d}
+#cards.deck .pc{position:absolute;left:50%;top:0;width:min(560px,92%);margin-left:calc(min(560px,92%) / -2);transition:transform .6s cubic-bezier(.2,.8,.2,1),opacity .4s,box-shadow .4s;box-shadow:var(--shadow)}
+#cards.deck .pc.back{cursor:pointer}#cards.deck .pc.back>*:not(.ph):not(.path){opacity:.0;pointer-events:none}
+/* 2. mesh headers */
+.mh{width:100%;height:150px;display:none;border-radius:10px;background:transparent}
+#cards.mesh .mh{display:block}
+/* 4. linked */
+#cards.linked{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;align-items:start;margin-top:84px}
+.pc .dock{display:none}
+#cards.linked .pc .dock{display:block;height:0}
+.inbox.link{position:relative}
+</style></head><body class="v1">
+<canvas id="bg"></canvas>
+<div id="top"><button data-v="1" class="on">1. Cover-flow</button><button data-v="2">2. Mesh headers</button><button data-v="3">3. Deck</button><button data-v="4">4. Linked cards</button>
+<span class="sp"></span><button id="e1">Needs approval</button><button id="e2">Allow</button><button id="e3">Finish</button><button id="e4">Start an agent</button><button id="e6">Reset</button><button id="th">Light mode</button></div>
+<div id="wrap"><h2>All agents</h2><p class="sub">Every project's team side by side. Approvals from any project land in the box below, so you can answer them without switching.</p><p id="cap"></p><div id="inbox"></div><div id="cards" class="flow"></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const HC={claude:{c:'#d97757',l:'C',n:'Claude'},gemini:{c:'#4285f4',l:'G',n:'Gemini'},deepseek:{c:'#0d9488',l:'D',n:'DeepSeek'}};
+const CAPS={1:'Cover-flow: the real cards in a row with depth. The chosen project faces you and the others angle away behind it. Click a side card to bring it forward; the whole row tilts a little with your mouse.',
+ 2:'Mesh headers: each project card gets a live Mesh of its own at the top (PM sphere with its agents as points), above the same agent cards. Waiting agents swell in the Mesh as well as in the list.',
+ 3:'Deck: the project cards are stacked in depth like a deck. The front card is fully open and the others peek out behind it with their headers. Click one to bring it forward.',
+ 4:'Linked cards: the page stays flat and familiar, but a Mesh network behind it ties everything together: dendrites run from the approvals box down to each project, and signals flow along them.'};
+let PJ,EXTRA,V=1,SEL=1,dark=true;
+function seed(){EXTRA=0;PJ=[
+ {n:'newApp',path:'C:\\Claude\\newApp',a:[['feat/theme','claude','running','Editing theme/colors.css · 7m · 3 files edited · 1 helper working'],['feat/slides','gemini','running','Writing slides 1 to 6 · 9m · 5 files edited'],['feat/charts','deepseek','waiting','Run: npm test'],['feat/story','claude','done','Finished. No review yet.']]},
+ {n:'demo-repo',path:'C:\\Claude\\demo-repo',a:[['feat/api','claude','running','Editing server/routes.js · 2m · 4 files edited'],['feat/api-tests','gemini','running','Adding tests · 7m · 2 files edited'],['fix/login','claude','running','Reading auth.js · 3m · 1 file edited'],['feat/docs','deepseek','idle','Stopped']]},
+ {n:'IDARE',path:'C:\\IDARE CH',a:[['feat/deck-assemble','claude','running','Assembling the deck · 12m · 7 files edited'],['feat/deck-product','deepseek','done','Finished. Reviewed by Gemini: looks good.'],['feat/deck-business','gemini','running','Writing market slide · 4m · 3 files edited']]}]
+ .map((p,pi)=>({...p,pi,a:p.a.map(([br,h,st,t],k)=>({br,h,st,t,boost:0,p:pi,k}))}))}
+const all=()=>PJ.flatMap(p=>p.a),first=st=>all().find(a=>a.st===st);
+const STT={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
+function evWait(){const a=first('running');if(a){a.st='waiting';a.t='Run: node build.js';build()}}
+function evAllow(){const a=first('waiting');if(a){a.st='running';a.t='Working… · 0m';build()}}
+function evFinish(){const a=first('running');if(a){a.st='done';a.t='Finished. No review yet.';build()}}
+function evStart(){const p=PJ[(EXTRA++)%PJ.length];p.a.push({br:'feat/task-'+EXTRA,h:['claude','gemini','deepseek'][EXTRA%3],st:'running',t:'Starting… · 0m',boost:1.4,p:p.pi,k:p.a.length});build()}
+function decide(a,ok){a.st=ok?'running':'idle';a.t=ok?'Working…':'Stopped';build()}
+window.decide=decide;
+
+function agentHtml(a){const H=HC[a.h];let body='';
+  if(a.st==='waiting')body=`<div class="cs wait">Wants to: ${a.t.replace(/^Run: /,'Run: ')}</div><div class="req"><button class="ok" data-d="${a.p}.${a.k}.1">Allow</button><button class="no" data-d="${a.p}.${a.k}.0">Deny</button></div>`;
+  else if(a.st==='done')body=`<div class="cs">${a.t}</div><div class="req"><button>Review</button><button class="ok">Merge</button></div>`;
+  else if(a.st==='idle')body=`<div class="cs">Stopped</div><div class="req"><button class="ok">Resume</button></div>`;
+  else body=`<div class="cs">${a.t}</div>`;
+  return `<div class="ac"><div class="ct"><span class="av" style="background:${H.c}">${H.l}</span><b>${a.br}</b><span class="pill p-${a.st}">${STT[a.st]}</span></div>${body}</div>`}
+function cardHtml(p){const w=p.a.filter(a=>a.st==='waiting').length;
+  return `<section class="pc ${w?'attn':''}" data-i="${p.pi}"><div class="ph"><b>${p.n}</b>${w?`<span class="badge">${w}</span>`:''}<button>Open</button></div><div class="path">${p.path}</div><canvas class="mh"></canvas>
+  <div class="ac pm"><div class="ct"><span class="av" style="background:#6b7280">PM</span><b>PM</b><span class="muted">not started</span></div></div>${p.a.map(agentHtml).join('')}</section>`}
+function inboxHtml(){const w=all().filter(a=>a.st==='waiting');
+  if(!w.length)return `<div class="inbox clear link"><h3>Nothing is waiting for you</h3><div class="cs">Every agent is working, finished, or idle. Approvals from any project will show up here.</div></div>`;
+  return `<div class="inbox link"><h3>Waiting for you · ${w.length}</h3>${w.map(a=>`<div class="irow"><b>${PJ[a.p].n} · ${a.br}</b><span>(${HC[a.h].n}) wants to</span><code>${a.t.replace(/^Run: /,'Run: ')}</code><button class="ok" data-d="${a.p}.${a.k}.1">Allow</button><button class="no" data-d="${a.p}.${a.k}.0">Deny</button></div>`).join('')}</div>`}
+
+let minis=[];
+function build(){
+  $('#inbox').innerHTML=inboxHtml();const c=$('#cards');c.className={1:'flow',2:'flat mesh',3:'deck',4:'linked'}[V];
+  const cards=PJ.map(cardHtml).join('');c.innerHTML=(V===1||V===3)?`<div class="track">${cards}</div>`:cards;
+  document.querySelectorAll('[data-d]').forEach(b=>b.onclick=e=>{e.stopPropagation();const [p,k,ok]=b.dataset.d.split('.').map(Number);decide(PJ[p].a[k],ok===1)});
+  document.querySelectorAll('.pc').forEach(el=>el.onclick=()=>{const i=+el.dataset.i;if((V===1||V===3)&&i!==SEL){SEL=i;layout()}});
+  layout();if(V===2)initMinis();else minis=[];
+  $('#cap').textContent=CAPS[V];
+}
+function layout(){const n=PJ.length;
+  if(V===1)document.querySelectorAll('.pc').forEach(el=>{const i=+el.dataset.i,off=i-SEL;el.classList.toggle('side',off!==0);
+    el.style.transform=`translateX(calc(-50% + ${off*330}px)) translateZ(${-Math.abs(off)*170}px) rotateY(${-off*28}deg)`;el.style.opacity=Math.abs(off)>1?.0:1-Math.abs(off)*.18;el.style.zIndex=10-Math.abs(off)});
+  if(V===3){const front=[...document.querySelectorAll('.pc')].find(el=>(+el.dataset.i-SEL+n)%n===0);
+    document.querySelectorAll('.pc').forEach(el=>{const i=+el.dataset.i,k=(i-SEL+n)%n;el.classList.toggle('back',k!==0);
+      el.style.transform=`translateY(${170-k*74}px) translateZ(${-k*20}px) scale(${1-k*.045})`;el.style.zIndex=10-k;el.style.opacity=1-k*.15;
+      if(k!==0&&front)el.style.height=front.offsetHeight+'px';else el.style.height=''});
+    document.querySelector('#cards').style.height=((front?front.offsetHeight:620)+190)+'px'}
+}
+document.querySelectorAll('#top [data-v]').forEach(b=>b.onclick=()=>{V=+b.dataset.v;document.body.className=(dark?'':'light ')+'v'+V;document.querySelectorAll('#top [data-v]').forEach(x=>x.classList.toggle('on',x===b));build()});
+$('#e1').onclick=evWait;$('#e2').onclick=evAllow;$('#e3').onclick=evFinish;$('#e4').onclick=evStart;$('#e6').onclick=()=>{seed();build()};
+$('#th').onclick=()=>{dark=!dark;document.body.className=(dark?'':'light ')+'v'+V;$('#th').textContent=dark?'Light mode':'Dark mode';build()};
+let mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+
+/* ---------- three.js: mini Meshes (variant 2) and the linking network (variant 4) ---------- */
+let T3=null;const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+const pal=()=>dark?{add:true,ink:0xffffff,wire:0xaab8cc,line:0x9fb4d0,sig:0xffffff,idle:0x6b7280,h0:.5,h1:.5}:{add:false,ink:0x1f1f1f,wire:0x1f1f1f,line:0x1f1f1f,sig:0xa21caf,idle:0xa39a86,h0:.22,h1:.28};
+const rnd=()=>Math.random()*2-1,V3=(x,y,z)=>new THREE.Vector3(x,y,z);
+function mkGlow(P,s,o){const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:P.ink,blending:P.add?THREE.AdditiveBlending:THREE.NormalBlending,transparent:true,opacity:o,depthWrite:false}));m.scale.set(s,s,1);return m}
+function mkPulses(P,n,sz){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));const p=new THREE.Points(g,new THREE.PointsMaterial({map:GT,size:sz,color:P.sig,transparent:true,blending:P.add?THREE.AdditiveBlending:THREE.NormalBlending,depthWrite:false}));p.frustumCulled=false;return p}
+function initMinis(){minis=[];const P=pal();document.querySelectorAll('.pc').forEach(el=>{const p=PJ[+el.dataset.i],cv=el.querySelector('canvas.mh');
+  const r=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});r.setPixelRatio(Math.min(devicePixelRatio,2));r.setClearColor(0x000000,0);
+  const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(45,2,.1,100);cam.position.set(0,.1,7.4);const g=new THREE.Group();sc.add(g);
+  const core=new THREE.Mesh(new THREE.IcosahedronGeometry(.8,2),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.4}));g.add(core);const cg=mkGlow(P,3.4,P.add?.5:.2);g.add(cg);
+  const ags=p.a.map((a,k)=>{const an=k/p.a.length*Math.PI*2+.5,pos=V3(Math.cos(an)*3.1,Math.sin(an*1.3)*1.25,Math.sin(an)*1.1),dot=new THREE.Mesh(new THREE.SphereGeometry(.16,14,14),new THREE.MeshBasicMaterial({color:P.ink})),halo=mkGlow(P,1.3,.6);dot.position.copy(pos);halo.position.copy(pos);
+    const curves=[],lines=[];for(let q=0;q<3;q++){const dir=pos.clone().normalize().add(V3(rnd()*.5,rnd()*.5,rnd()*.5)).normalize().multiplyScalar(.85),mid=pos.clone().lerp(dir,.5).add(V3(rnd()*.7,rnd()*.7,rnd()*.7)),cu=new THREE.QuadraticBezierCurve3(pos.clone(),mid,dir);curves.push(cu);const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(cu.getPoints(26)),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.35}));g.add(l);lines.push(l)}
+    const pul=mkPulses(P,5,.34);g.add(dot,halo,pul);return {a,dot,halo,curves,lines,pul,ph:[...Array(5)].map((_,i)=>i/5)}});
+  minis.push({r,sc,cam,g,core,cg,ags,cv,P})});
+  resizeMinis()}
+function resizeMinis(){minis.forEach(m=>{const w=m.cv.clientWidth,h=m.cv.clientHeight;if(w&&h){m.r.setSize(w,h,false);m.cam.aspect=w/h;m.cam.updateProjectionMatrix()}})}addEventListener('resize',resizeMinis);
+
+// variant 4 network, drawn in pixel space behind the page
+let net=null;
+function initNet(){const cv=$('#bg'),r=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});r.setPixelRatio(Math.min(devicePixelRatio,2));r.setClearColor(0x000000,0);net={r,sc:new THREE.Scene(),cam:new THREE.OrthographicCamera(0,2,0,-2,-1000,1000),objs:null,P:null}}
+function rebuildNet(){const P=pal();net.P=P;net.sc.children.slice().forEach(o=>net.sc.remove(o));net.objs=null}
+function netFrame(t,dt){
+  if(!net){initNet();rebuildNet()}if(net.dark!==dark){net.dark=dark;rebuildNet()}
+  const W=innerWidth,H=innerHeight;net.r.setSize(W,H,false);net.cam.right=W;net.cam.bottom=-H;net.cam.updateProjectionMatrix();
+  const ib=$('#inbox .inbox'),cards=[...document.querySelectorAll('.pc')];if(!ib||!cards.length)return;const ibr=ib.getBoundingClientRect(),P=net.P;
+  const sy=window.scrollY||0;// bounding rects are viewport-based already
+  const src=V3(ibr.left+ibr.width/2,-(ibr.bottom),0);
+  if(!net.objs||net.objs.n!==cards.length){net.sc.children.slice().forEach(o=>net.sc.remove(o));const hub=new THREE.Mesh(new THREE.IcosahedronGeometry(16,1),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.5}));net.sc.add(hub);const hg=mkGlow(P,90,P.add?.5:.2);net.sc.add(hg);
+    net.objs={n:cards.length,hub,hg,ps:cards.map(()=>{const node=new THREE.Mesh(new THREE.IcosahedronGeometry(11,1),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.5})),ng=mkGlow(P,56,P.add?.5:.2),lines=[0,1,2].map(()=>{const l=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.35}));return l}),pul=mkPulses(P,9,12);net.sc.add(node,ng,pul,...lines);return {node,ng,lines,pul,ph:[...Array(9)].map((_,i)=>i/9),cu:[]}})}}
+  const O=net.objs;O.hub.position.copy(src).add(V3(0,-26,0));O.hg.position.copy(O.hub.position);O.hub.rotation.y=t*.4;const wAll=all().filter(a=>a.st==='waiting').length;O.hg.scale.setScalar(90+(wAll?14*Math.sin(t*5)+14:0));
+  cards.forEach((el,i)=>{const R=el.getBoundingClientRect(),o=O.ps[i],p=PJ[i],w=p.a.filter(a=>a.st==='waiting').length,run=p.a.some(a=>a.st==='running');
+    const dst=V3(R.left+R.width/2,-(R.top-30),0);o.node.position.copy(dst);o.ng.position.copy(dst);o.node.rotation.y=-t*.5;o.ng.scale.setScalar(56+(w?10*Math.sin(t*5)+10:0));
+    o.cu=[0,1,2].map(k=>{const a=O.hub.position.clone(),b=dst.clone().add(V3((k-1)*10,-10,0)),c=new THREE.CubicBezierCurve3(a,a.clone().add(V3((k-1)*40,-30-k*6,0)),b.clone().add(V3((k-1)*30,28,0)),b);o.lines[k].geometry.setFromPoints(c.getPoints(30));o.lines[k].material.opacity=w?.75:.35;return c});
+    const sp=w?.7:run?.22:0,pp=o.pul.geometry.attributes.position;o.ph.forEach((f,k)=>{o.ph[k]=(f+dt*sp)%1;const q=o.cu[k%3].getPoint(w?1-o.ph[k]:o.ph[k]);pp.setXYZ(k,q.x,q.y,0)});pp.needsUpdate=true;o.pul.visible=sp>0});
+  net.r.render(net.sc,net.cam)}
+
+const clk=new THREE.Clock();
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime;
+  if(V===1||V===3){const tr=document.querySelector('#cards .track');if(tr)tr.style.transform=`rotateY(${mx*5}deg) rotateX(${-my*3}deg)`}
+  if(V===2)minis.forEach(m=>{const P=m.P;m.core.rotation.y=t*.3;const w=m.ags.some(v=>v.a.st==='waiting');m.cg.scale.setScalar(3.4+(w?.5*Math.sin(t*5)+.5:0));m.g.rotation.y=Math.sin(t*.2)*.3;
+    m.ags.forEach(v=>{const a=v.a,idle=a.st==='idle',sw=a.st==='waiting'?.5+.5*Math.sin(t*5):0;v.halo.scale.setScalar(idle?.9:1.3+sw*1.4+(a.st==='done'?.6:0)+a.boost*.7);v.halo.material.opacity=idle?.2:P.h0+sw*P.h1;v.dot.material.color.set(idle?P.idle:P.ink);a.boost*=.97;
+      const sp=a.st==='running'?.4:a.st==='done'?.1:0,pp=v.pul.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*(sp+a.boost*.6))%1;const c=v.curves[k%3].getPoint(v.ph[k]);pp.setXYZ(k,c.x,c.y,c.z)});pp.needsUpdate=true;v.pul.visible=sp>0||a.boost>.05;v.lines.forEach(l=>l.material.opacity=idle?.1:a.st==='waiting'?.6:.35)});m.r.render(m.sc,m.cam)});
+  if(V===4)netFrame(t,dt)})();
+seed();build();window.go=v=>document.querySelector(`#top [data-v="${v}"]`).click();
+</script></body></html>

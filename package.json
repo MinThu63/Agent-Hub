@@ -2,10 +2,12 @@
   "name": "newapp",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "main.mjs",
   "scripts": {
     "start": "node hub.mjs",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "app": "electron .",
+    "dist": "electron-builder --win nsis"
   },
   "keywords": [],
   "author": "",
@@ -15,5 +17,36 @@
     "@anthropic-ai/claude-agent-sdk": "^0.3.326",
     "three": "^0.128.0",
     "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "local.agenthub",
+    "productName": "Agent Hub",
+    "asar": false,
+    "files": [
+      "main.mjs",
+      "hub.mjs",
+      "server.mjs",
+      "index.html",
+      "package.json",
+      "node_modules/**/*",
+      "!node_modules/electron/**",
+      "!node_modules/electron-builder/**",
+      "!node_modules/app-builder-*/**",
+      "!**/.agent-hub/**",
+      "!concepts/**",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    }
   }
 }

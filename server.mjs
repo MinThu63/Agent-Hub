@@ -1,4 +1,4 @@
-// Agent Graph server: real git graph + Claude agents in worktrees.
+// Agent Hub server: real git graph + Claude agents in worktrees.
 // Usage: node server.mjs <path-to-git-repo> [port]
 import http from 'node:http';
 import fs from 'node:fs';
@@ -257,7 +257,7 @@ function deepseekEnv() {
   delete env.ANTHROPIC_API_KEY; delete env.CLAUDE_CODE_OAUTH_TOKEN; // nothing else may win over the DeepSeek token
   // SECURITY: use an isolated, empty Claude config folder. Otherwise Claude Code sends the user's own
   // Claude sign-in token to DeepSeek instead of the DeepSeek key (verified against a local fake server).
-  const cfg = path.join(HERE, '.agent-graph', 'deepseek-config'); fs.mkdirSync(cfg, { recursive: true });
+  const cfg = path.join(process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub'), 'deepseek-config'); fs.mkdirSync(cfg, { recursive: true });
   return Object.assign(env, {
     CLAUDE_CONFIG_DIR: cfg,
     ANTHROPIC_BASE_URL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/anthropic', // override only for local testing
@@ -625,7 +625,7 @@ let pm = null;
 const starting = new Set();
 
 // ---- PM memory: the conversation and plans are saved per project and restored after a restart ----
-const PM_FILE = path.join(HERE, '.agent-graph', `pm-${crypto.createHash('sha1').update(REPO.toLowerCase()).digest('hex').slice(0, 8)}.json`);
+const PM_FILE = path.join(process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub'), `pm-${crypto.createHash('sha1').update(REPO.toLowerCase()).digest('hex').slice(0, 8)}.json`);
 let pmSavedJson = '';
 function savePm() {
   if (!pm?.log.length) return;
@@ -951,10 +951,10 @@ try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
 catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
 loadPm();
 process.on('exit', savePm);
-server.listen(PORT, '127.0.0.1', () => console.log(`Agent Graph → http://localhost:${PORT}  (repo: ${REPO}, main: ${MAIN})`));
+server.listen(PORT, '127.0.0.1', () => console.log(`Agent Hub → http://localhost:${PORT}  (repo: ${REPO}, main: ${MAIN})`));
 
 // When started by the hub, exit if the hub goes away (so no orphan server keeps a port or agents alive).
-if (process.env.AGENT_GRAPH_PARENT) {
-  const parent = Number(process.env.AGENT_GRAPH_PARENT);
+if (process.env.AGENT_HUB_PARENT) {
+  const parent = Number(process.env.AGENT_HUB_PARENT);
   setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } }, 3000);
 }

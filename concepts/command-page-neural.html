@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Command page — neural family</title>
+<style>
+html,body{margin:0;height:100%;background:#05060a;color:#e8eef7;font:13px ui-monospace,Consolas,monospace;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#tabs{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px}
+#ui{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px}
+button{background:#0d111acc;color:#cfd8e6;border:1px solid #2a3344;border-radius:6px;padding:7px 11px;cursor:pointer;font:inherit}
+button:hover{background:#171d2b;border-color:#4a566e}button.on{background:#e8eef7;color:#05060a;border-color:#e8eef7}
+#cap{position:fixed;top:54px;left:14px;font-size:13px;color:#8d9ab0;max-width:60ch}
+#err{position:fixed;top:80px;left:14px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="tabs"></div><div id="cap"></div><div id="err"></div>
+<div id="ui"><button id="e1">Agent commits</button><button id="e2">Needs approval</button><button id="e3">Allow</button><button id="e4">Finish</button><button id="e5">Merge</button><button id="e6">Reset</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap');
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available in this browser.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(50,2,.1,200);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+
+const NAMES=['theme','slides','charts','story'];
+let M;const resetModel=()=>{M=NAMES.map((n,i)=>({state:'working',p:.2+i*.12}))};resetModel();
+const V=(x,y,z)=>new THREE.Vector3(x,y,z),rnd=()=>Math.random()*2-1,eio=x=>x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2;
+const INK=0xe8eef7,DIM=0x7d8aa0,ACC=0x8fd3ff;
+const act=i=>{const m=M[i];return m.state==='working'?.3+.7*m.p:m.state==='done'?.12:m.state==='waiting'?.02:0};
+const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),r=g.createRadialGradient(32,32,0,32,32,32);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.35,'rgba(255,255,255,.35)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+const glow=(col,s,op)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:col,blending:THREE.AdditiveBlending,transparent:true,opacity:op===undefined?1:op,depthWrite:false}));m.scale.set(s,s,1);return m};
+const pulses=(n,size,color)=>{const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));
+  const p=new THREE.Points(geo,new THREE.PointsMaterial({map:GT,size,color,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));p.frustumCulled=false;return p};
+const tag=(text,w)=>{const c=document.createElement('canvas');c.width=320;c.height=64;const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}));s.scale.set(w||2.2,(w||2.2)*.2,1);s.userData.c=c;setTag(s,text);return s};
+function setTag(s,text,hot){const c=s.userData.c,g=c.getContext('2d');g.clearRect(0,0,320,64);g.font='500 26px ui-monospace,Consolas,monospace';g.fillStyle=hot?'#ffffff':'#8d9ab0';g.textAlign='center';g.textBaseline='middle';g.fillText(text,160,32);s.material.map.needsUpdate=true}
+const circle=(r,n)=>{const p=[];for(let i=0;i<=(n||96);i++){const a=i/(n||96)*Math.PI*2;p.push(V(Math.cos(a)*r,0,Math.sin(a)*r))}return new THREE.BufferGeometry().setFromPoints(p)};
+const lineM=(c,o)=>new THREE.LineBasicMaterial({color:c,transparent:true,opacity:o});
+
+/* ---------- 1. Mesh: a breathing wire core with dendrites ---------- */
+function sMesh(){const g=new THREE.Group();
+  const geo=new THREE.IcosahedronGeometry(1.3,2),pa=geo.attributes.position,base=pa.array.slice();
+  g.add(new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0xaab8cc,wireframe:true,transparent:true,opacity:.28})));
+  g.add(new THREE.Points(geo,new THREE.PointsMaterial({color:0xffffff,size:.045,transparent:true,opacity:.9})));
+  const core=glow(0xffffff,3.2,.55);g.add(core);
+  const apos=[V(-4.1,1.4,.5),V(3.9,1.9,-1),V(-2.7,-2,1.5),V(3.1,-1.7,1.6)];
+  const D=NAMES.map((n,i)=>{const node=new THREE.Mesh(new THREE.SphereGeometry(.13,16,16),new THREE.MeshBasicMaterial({color:0xffffff}));node.position.copy(apos[i]);g.add(node);
+    const halo=glow(0xffffff,1.1,.7);halo.position.copy(apos[i]);g.add(halo);
+    const nm=tag(n);nm.position.copy(apos[i]).add(V(0,.6,0));g.add(nm);
+    const curves=[],lines=[];for(let k=0;k<5;k++){const dir=apos[i].clone().normalize().add(V(rnd()*.7,rnd()*.7,rnd()*.7)).normalize().multiplyScalar(1.35);
+      const mid=apos[i].clone().lerp(dir,.5).add(V(rnd(),rnd(),rnd()));const cu=new THREE.QuadraticBezierCurve3(apos[i].clone(),mid,dir);curves.push(cu);
+      const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(cu.getPoints(32)),lineM(0x9fb4d0,.3));g.add(l);lines.push(l)}
+    const pul=pulses(10,.3,ACC);g.add(pul);const ph=[...Array(10)].map((_,k)=>k/10);
+    return {node,halo,nm,curves,lines,pul,ph,fly:0,boost:0}});
+  let pulse=0;
+  return {root:g,cam:[0,.4,10],look:[0,0,0],cap:'Mesh: the PM is a breathing wire sphere. Agents are points; signals run down their dendrites. Waiting = signals stop and the point swells.',
+    update(t,dt){const a=(act(0)+act(1)+act(2)+act(3))/4,amp=.06+a*.22+pulse*.2;pulse*=.94;
+      for(let i=0;i<pa.count;i++){const x=base[i*3],y=base[i*3+1],z=base[i*3+2],l=Math.hypot(x,y,z),d=Math.sin(x*3+t*1.4)*Math.sin(y*2.6+t*1.1)*Math.sin(z*3.1-t*1.2);
+        const k=1+d*amp/l*1.6;pa.setXYZ(i,x*k,y*k,z*k)}pa.needsUpdate=true;core.scale.setScalar(3.2+a*1.2+pulse*2);g.rotation.y=Math.sin(t*.12)*.35;
+      D.forEach((d,i)=>{const m=M[i],sp=m.state==='working'?.35+m.p*.5:m.state==='done'?.1:0;d.boost*=.97;const pp=d.pul.geometry.attributes.position;
+        d.ph.forEach((f,k)=>{d.ph[k]=(f+dt*(sp+d.boost))%1;const c=d.curves[k%5].getPoint(d.ph[k]);pp.setXYZ(k,c.x,c.y,c.z)});pp.needsUpdate=true;d.pul.visible=m.state!=='merged'&&(sp>0||d.boost>0);
+        const op=m.state==='merged'?.04:m.state==='done'?.6:m.state==='waiting'?.5:.3;d.lines.forEach(l=>l.material.opacity=op);
+        const sw=m.state==='waiting'?.5+.5*Math.sin(t*5):0;d.halo.scale.setScalar(1.1+sw*1.1+(m.state==='done'?.5:0)+d.boost*.6);d.halo.material.opacity=.5+sw*.5;
+        if(m.state==='merged'){d.fly=Math.min(1,d.fly+dt*.8);const f=eio(d.fly);d.node.position.lerpVectors(apos[i],V(0,0,0),f);d.halo.position.copy(d.node.position);d.nm.visible=false;const v=d.fly<1;d.node.visible=d.halo.visible=v}
+        else{d.fly=0;d.node.position.copy(apos[i]);d.halo.position.copy(apos[i]);d.nm.visible=true;d.node.visible=d.halo.visible=true}})},
+    event(type,i){if(type==='commit')D[i].boost=1.4;if(type==='merge')pulse=1.2},reset(){D.forEach(d=>{d.fly=0;d.boost=0})}}}
+
+/* ---------- 2. Cloud: ten thousand points; streams carry work ---------- */
+function sCloud(){const g=new THREE.Group();
+  const N=2400,ap=new Float32Array(N*3);for(let i=0;i<N;i++){const r=1.5+Math.abs(rnd()+rnd())*1.1,th=Math.acos(rnd()),ph=Math.random()*6.283;ap[i*3]=r*Math.sin(th)*Math.cos(ph);ap[i*3+1]=r*Math.cos(th)*.8;ap[i*3+2]=r*Math.sin(th)*Math.sin(ph)}
+  const ag=new THREE.BufferGeometry();ag.setAttribute('position',new THREE.BufferAttribute(ap,3));const amb=new THREE.Points(ag,new THREE.PointsMaterial({color:0x9fb2c8,size:.03,transparent:true,opacity:.55}));g.add(amb);
+  const core=glow(0xffffff,2.6,.7);g.add(core);
+  const apos=[V(-4,1.5,.4),V(3.9,1.8,-1),V(-2.6,-1.9,1.4),V(3.1,-1.6,1.5)],P0=V(0,0,0);
+  const ST=NAMES.map((n,i)=>{const K=240,pts=pulses(K,.09,0xffffff);g.add(pts);
+    const dot=new THREE.Mesh(new THREE.SphereGeometry(.1,14,14),new THREE.MeshBasicMaterial({color:0xffffff}));dot.position.copy(apos[i]);g.add(dot);
+    const halo=glow(0xffffff,1.3,.6);halo.position.copy(apos[i]);g.add(halo);const nm=tag(n);nm.position.copy(apos[i]).add(V(0,.7,0));g.add(nm);
+    const mid=apos[i].clone().multiplyScalar(.5).add(V(0,1.1,.8));
+    const pr=[...Array(K)].map(()=>({u:Math.random(),off:V(rnd(),rnd(),rnd()),sp:.7+Math.random()*.6}));
+    return {pts,dot,halo,nm,mid,pr,dens:1,fade:1,pulse:0}});
+  let ring=0;const wave=new THREE.Mesh(new THREE.RingGeometry(.98,1,96),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:0,side:THREE.DoubleSide}));wave.rotation.x=-Math.PI/2;g.add(wave);
+  return {root:g,cam:[0,2.5,9.5],look:[0,0,0],cap:'Cloud: a still field of points; each agent is a stream pulled out of it. More work = denser, faster stream. Waiting = the stream slackens and breathes.',
+    update(t,dt){amb.rotation.y=t*.05;amb.scale.setScalar(1+Math.sin(t*.8)*.02+ring*.0);core.scale.setScalar(2.6+Math.sin(t*1.5)*.12);
+      ST.forEach((s,i)=>{const m=M[i],A=apos[i],pp=s.pts.geometry.attributes.position;
+        const spd=m.state==='working'?.12+m.p*.28:m.state==='done'?.05:m.state==='waiting'?.015:m.state==='merged'?-.7:0;
+        const wide=m.state==='waiting'?.5+.5*Math.sin(t*4):.25;
+        s.fade+=((m.state==='merged'?0:1)-s.fade)*(m.state==='merged'?.012:.1);
+        s.pr.forEach((q,k)=>{q.u+=spd*q.sp*dt;if(q.u>1)q.u-=1;if(q.u<0)q.u=m.state==='merged'?0:q.u+1;const u=q.u,v=1-u,
+          x=v*v*0+2*v*u*s.mid.x+u*u*A.x,y=2*v*u*s.mid.y+u*u*A.y,z=2*v*u*s.mid.z+u*u*A.z,w=Math.sin(u*Math.PI)*wide;
+          pp.setXYZ(k,x+q.off.x*w,y+q.off.y*w,z+q.off.z*w)});pp.needsUpdate=true;
+        s.pts.material.opacity=Math.max(0,s.fade);s.pts.material.size=.05+.06*Math.min(1,act(i)*1.4);
+        const sw=m.state==='waiting'?.5+.5*Math.sin(t*4):0;s.halo.scale.setScalar(1.3+sw*1.2+(m.state==='done'?.6:0));s.dot.visible=s.halo.visible=s.nm.visible=s.fade>.15});
+      ring*=.96;wave.material.opacity=ring*.5;wave.scale.setScalar(.5+(1-ring)*7)},
+    event(type,i){if(type==='merge')ring=1},reset(){ST.forEach(s=>{s.fade=1;s.pr.forEach(q=>q.u=Math.random())})}}}
+
+/* ---------- 3. Field: a line terrain; events are ripples ---------- */
+function sField(){const g=new THREE.Group(),ROWS=40,COLS=72,X=7.2,Z=5.4,rows=[];
+  for(let r=0;r<ROWS;r++){const z=-Z+r/(ROWS-1)*Z*2,pos=new Float32Array(COLS*3),col=new Float32Array(COLS*3);
+    for(let c=0;c<COLS;c++){const x=-X+c/(COLS-1)*X*2;pos[c*3]=x;pos[c*3+2]=z;const f=Math.exp(-(x*x/70+z*z/38));col[c*3]=col[c*3+1]=col[c*3+2]=.15+.85*f}
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+    const l=new THREE.Line(geo,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.75}));g.add(l);rows.push({l,pos,z})}
+  const rip=[];const apos=[[-3.9,-1.6],[3.7,-2.4],[-2.5,2.6],[3,2.4]];
+  const mk=NAMES.map((n,i)=>{const dot=glow(0xffffff,.8);g.add(dot);const nm=tag(n,2);g.add(nm);return {dot,nm,next:0}});
+  let thinkT=0;
+  const H=(x,z,t)=>{let h=.07*Math.sin(x*.7+t*.5)*Math.cos(z*.8+t*.4);
+    for(const r of rip){const age=t-r.t0;if(age<0||age>r.life)continue;const rad=r.dir>0?r.sp*age:Math.max(0,r.r0-r.sp*age),d=Math.hypot(x-r.x,z-r.z),e=d-rad;h+=r.amp*Math.exp(-e*e/.45)*Math.exp(-age*r.decay)*Math.cos(e*3.2)}return h};
+  const add=(x,z,amp,sp,life,decay,dir,r0)=>rip.push({x,z,t0:clk.elapsedTime,amp,sp,life,decay,dir:dir||1,r0:r0||0});
+  return {root:g,cam:[0,4.6,9.2],look:[0,-.2,0],cap:'Field: a quiet line terrain. A commit sends out a ripple. A waiting agent pulses slowly and steadily. A merge draws a ring inward to the PM.',
+    update(t,dt){for(let i=rip.length-1;i>=0;i--)if(t-rip[i].t0>rip[i].life)rip.splice(i,1);
+      const any=M.some(m=>m.state==='working');if(any&&t>thinkT){thinkT=t+1.7;add(0,0,.16,2.2,4,.5,1)}
+      mk.forEach((k,i)=>{const m=M[i];if(m.state==='waiting'&&t>k.next){k.next=t+1.1;add(apos[i][0],apos[i][1],.3,1.6,3,.9,1)}
+        const x=apos[i][0],z=apos[i][1],h=H(x,z,t);k.dot.position.set(x,h+.15,z);k.nm.position.set(x,h+.7,z);k.dot.scale.setScalar(m.state==='waiting'?.8+.4*Math.sin(t*5):.8+(m.state==='done'?.35:0));k.dot.visible=k.nm.visible=m.state!=='merged'});
+      rows.forEach(r=>{for(let c=0;c<COLS;c++)r.pos[c*3+1]=H(r.pos[c*3],r.z,t);r.l.geometry.attributes.position.needsUpdate=true})},
+    event(type,i){if(type==='commit')add(apos[i][0],apos[i][1],.7,3.2,4,.7,1);if(type==='merge'){add(apos[i][0],apos[i][1],.9,3,5,.2,-1,Math.hypot(apos[i][0],apos[i][1]));add(0,0,.6,2.5,3,.6,1)}},reset(){rip.length=0}}}
+
+/* ---------- 4. Orbit: thin gyroscope rings, one bead per agent ---------- */
+function sOrbit(){const g=new THREE.Group();
+  const core=new THREE.Mesh(new THREE.IcosahedronGeometry(.32,1),new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true}));g.add(core);const cg=glow(0xffffff,2.2,.6);g.add(cg);
+  const RR=[1.7,2.5,3.3,4.1],TILT=[[.45,.15],[-.4,.5],[.55,-.35],[-.3,-.55]];
+  const O=NAMES.map((n,i)=>{const h=new THREE.Group();h.rotation.set(TILT[i][0],0,TILT[i][1]);
+    const line=new THREE.Line(circle(RR[i],120),lineM(0xcfd8e6,.25));h.add(line);
+    const bead=new THREE.Mesh(new THREE.SphereGeometry(.09,14,14),new THREE.MeshBasicMaterial({color:0xffffff}));h.add(bead);
+    const bg=glow(0xffffff,.9,.8);h.add(bg);const trail=pulses(18,.14,0xcfe9ff);h.add(trail);const nm=tag(n,1.8);h.add(nm);g.add(h);
+    return {h,line,bead,bg,trail,nm,a:Math.random()*6.28,s:1,boost:0,base:TILT[i][1],R:RR[i]}});
+  let pulse=0;
+  return {root:g,cam:[0,3.2,9.5],look:[0,0,0],cap:'Orbit: one thin ring per agent. A busy agent circles fast with a bright tail. Waiting = it stops and swells. Done = slow and steady. Merged = its ring collapses into the PM.',
+    update(t,dt){core.rotation.x=t*.5;core.rotation.y=t*.7;core.scale.setScalar(1+pulse*.6);cg.scale.setScalar(2.2+pulse*3+Math.sin(t*2)*.1);pulse*=.94;
+      O.forEach((o,i)=>{const m=M[i],sp=m.state==='working'?(.5+m.p*.8)/o.R*1.5:m.state==='done'?.12:m.state==='waiting'?0:.8;o.boost*=.96;o.a+=dt*(sp+o.boost*.8);
+        o.h.rotation.z=o.base+Math.sin(t*.1+i)*.25;
+        const tgt=m.state==='merged'?0:1;o.s+=(tgt-o.s)*(m.state==='merged'?.03:.1);o.h.scale.setScalar(Math.max(.001,o.s));o.h.visible=o.s>.04;
+        const pp=o.trail.geometry.attributes.position;for(let k=0;k<18;k++){const a=o.a-k*.05*(1+sp*.8);pp.setXYZ(k,Math.cos(a)*o.R,0,Math.sin(a)*o.R)}pp.needsUpdate=true;o.trail.visible=sp>.05||o.boost>.05;
+        const bx=Math.cos(o.a)*o.R,bz=Math.sin(o.a)*o.R;o.bead.position.set(bx,0,bz);o.bg.position.set(bx,0,bz);o.nm.position.set(bx,.45,bz);
+        const sw=m.state==='waiting'?.5+.5*Math.sin(t*5):0;o.bg.scale.setScalar(.9+sw*1.1+o.boost*.8+(m.state==='done'?.4:0));
+        o.line.material.opacity=m.state==='working'?.3+m.p*.3:m.state==='waiting'?.35+sw*.3:m.state==='done'?.5:.2})},
+    event(type,i){if(type==='commit')O[i].boost=1.6;if(type==='merge')pulse=1.3},reset(){O.forEach(o=>{o.s=1;o.boost=0})}}}
+
+/* ---------- 5. HUD: hollow nodes with progress arcs and readouts ---------- */
+function sHud(){const g=new THREE.Group();
+  const bgp=[];for(let i=0;i<260;i++)bgp.push(V(rnd()*9,rnd()*5,-2-Math.random()*4));
+  g.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(bgp),new THREE.PointsMaterial({color:0x5b6780,size:.05,transparent:true,opacity:.6})));
+  [.5,.85,1.25].forEach((r,k)=>{const l=new THREE.Line(circle(r,90),lineM(0xcfd8e6,.35-k*.08));l.rotation.x=Math.PI/2;g.add(l)});
+  const cd=new THREE.Mesh(new THREE.CircleGeometry(.08,16),new THREE.MeshBasicMaterial({color:0xffffff}));g.add(cd);const pm=tag('PM',1.1);pm.position.set(0,-1.6,0);g.add(pm);
+  const apos=[V(-4,1.5,-.5),V(3.9,1.9,-1.5),V(-2.7,-1.6,.6),V(3.2,-1.5,.2)];
+  const Nn=NAMES.map((n,i)=>{const grp=new THREE.Group();grp.position.copy(apos[i]);g.add(grp);
+    const ring=new THREE.Line(circle(.45,64),lineM(0x6b778a,.6));ring.rotation.x=Math.PI/2;grp.add(ring);
+    const arc=new THREE.Mesh(new THREE.RingGeometry(.45,.5,64,1,Math.PI/2,-.01),new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide,transparent:true,opacity:.95}));grp.add(arc);
+    const dot=new THREE.Mesh(new THREE.CircleGeometry(.06,12),new THREE.MeshBasicMaterial({color:0xffffff}));grp.add(dot);
+    const lb=tag(n+'  0%',1.9);lb.position.set(0,-.85,0);grp.add(lb);const st=tag('working',1.5);st.position.set(0,-1.15,0);grp.add(st);
+    const edge=new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(0,0,0),apos[i]]),lineM(0x8d9ab0,.3));g.add(edge);
+    const dots=pulses(4,.22,ACC);g.add(dots);
+    return {grp,ring,arc,dot,lb,st,edge,dots,ph:[0,.25,.5,.75],shown:-1,fly:0,boost:0,sst:''}});
+  let pulse=0;
+  return {root:g,cam:[0,0,9.8],look:[0,0,0],cap:'HUD: hollow nodes with a progress arc and a plain readout. The arc fills as work completes; dots on the line show traffic; nothing is coloured.',
+    update(t,dt){pulse*=.94;Nn.forEach((n,i)=>{const m=M[i],pc=Math.round((m.state==='done'||m.state==='merged'?1:m.p)*100);
+        if(pc!==n.shown){n.shown=pc;n.arc.geometry.dispose();n.arc.geometry=new THREE.RingGeometry(.45,.5,64,1,Math.PI/2,-Math.max(.01,pc/100*Math.PI*2));setTag(n.lb,NAMES[i]+'  '+pc+'%',true)}
+        const stt={working:'working',waiting:'needs you',done:'finished',merged:'merged'}[m.state];if(n.sst!==stt){n.sst=stt;setTag(n.st,stt,m.state==='waiting')}
+        const sp=m.state==='working'?.3+m.p*.4:m.state==='done'?.08:0;n.boost*=.97;const pp=n.dots.geometry.attributes.position;
+        n.ph.forEach((f,k)=>{n.ph[k]=(f+dt*(sp+n.boost))%1;const q=apos[i].clone().multiplyScalar(1-n.ph[k]);pp.setXYZ(k,q.x,q.y,q.z)});pp.needsUpdate=true;n.dots.visible=m.state!=='merged'&&sp+n.boost>0;
+        const sw=m.state==='waiting'?.5+.5*Math.sin(t*5):0;n.ring.scale.setScalar(1+sw*.35+n.boost*.15);n.ring.material.opacity=m.state==='waiting'?.4+sw*.6:.6;n.dot.scale.setScalar(1+sw+(m.state==='done'?1.2:0));
+        n.edge.material.opacity=m.state==='merged'?.05:.3;
+        if(m.state==='merged'){n.fly=Math.min(1,n.fly+dt*.9);const f=eio(n.fly);n.grp.position.lerpVectors(apos[i],V(0,0,0),f);n.grp.scale.setScalar(1-f*.95);n.grp.visible=n.fly<1}
+        else{n.fly=0;n.grp.position.copy(apos[i]);n.grp.scale.setScalar(1);n.grp.visible=true}});
+      g.children[1].material.size=.05+pulse*.05},
+    event(type,i){if(type==='commit')Nn[i].boost=1.2;if(type==='merge')pulse=1},reset(){Nn.forEach(n=>{n.fly=0;n.boost=0;n.shown=-1})}}}
+
+const SCENES=[['Mesh',sMesh],['Cloud',sCloud],['Field',sField],['Orbit',sOrbit],['HUD',sHud]].map(([n,f])=>({n,f,o:null}));
+let cur=0,mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1});
+const clk=new THREE.Clock();
+function go(i){cur=i;const s=SCENES[i];if(!s.o)s.o=s.f();while(S.children.length)S.remove(S.children[0]);S.add(s.o.root);S.background=new THREE.Color(0x05060a);cap.textContent=s.o.cap;
+  document.querySelectorAll('#tabs button').forEach((b,k)=>b.classList.toggle('on',k===i))}
+SCENES.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+s.n;b.onclick=()=>go(i);document.getElementById('tabs').appendChild(b)});
+const sc=()=>SCENES[cur].o,first=st=>M.findIndex(m=>m.state===st);
+e1.onclick=()=>{const i=first('working');if(i<0)return;M[i].p=Math.min(.95,M[i].p+.12);sc().event('commit',i)};
+e2.onclick=()=>{const i=first('working');if(i<0)return;M[i].state='waiting';sc().event('wait',i)};
+e3.onclick=()=>{const i=first('waiting');if(i<0)return;M[i].state='working';sc().event('allow',i)};
+e4.onclick=()=>{const i=first('working');if(i<0)return;M[i].state='done';M[i].p=1;sc().event('done',i)};
+e5.onclick=()=>{const i=first('done');if(i<0)return;M[i].state='merged';sc().event('merge',i)};
+e6.onclick=()=>{resetModel();SCENES.forEach(s=>s.o&&s.o.reset())};
+go(0);window.go=go;
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime,o=sc();
+  const c=o.cam;Cam.position.set(c[0]+mx*1.1,c[1]-my*.6,c[2]);Cam.lookAt(o.look[0],o.look[1],o.look[2]);o.update(t,dt);R.render(S,Cam)})();
+</script></body></html>

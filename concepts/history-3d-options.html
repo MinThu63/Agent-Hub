@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>History tab — Mesh-style 3D options</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;font:13px ui-monospace,Consolas,monospace;background:#0e0f11;color:#e8e9eb}
+body.light{background:#f5efe3;color:#1f1f1f}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#tabs{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;z-index:3}
+#ui{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;z-index:3}
+button{background:#16181bcc;color:#cfd3d8;border:1px solid #2f343b;border-radius:6px;padding:7px 11px;cursor:pointer;font:inherit}
+button:hover{background:#1f2227}button.on{background:#e8e9eb;color:#0e0f11;border-color:#e8e9eb}
+body.light button{background:#fffaf0cc;color:#1f1f1f;border-color:#d6c9ab}body.light button:hover{background:#efe6d2}body.light button.on{background:#1f1f1f;color:#f5efe3;border-color:#1f1f1f}
+#cap{position:fixed;top:54px;left:14px;max-width:60ch;color:#8b9097;z-index:3}body.light #cap{color:#7a6f5a}
+#legend{position:fixed;top:12px;right:12px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:46%;z-index:3}
+#legend span{border:1px solid #2f343b;border-radius:999px;padding:2px 10px;color:#8b9097;font-size:11px}body.light #legend span{border-color:#d6c9ab;color:#7a6f5a}
+#lbl{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2}
+.lab{position:absolute;left:0;top:0;white-space:nowrap;font-size:12px;color:#aab3bf}.lab i{font-style:normal;color:#6b7280;margin-left:10px;font-size:11px}
+body.light .lab{color:#4a4234}body.light .lab i{color:#a39a86}
+.lab.hot{color:#fff}body.light .lab.hot{color:#000}
+#tip{position:fixed;z-index:4;pointer-events:none;background:#16181bf2;border:1px solid #3a3f47;border-radius:8px;padding:8px 11px;max-width:320px;display:none}
+body.light #tip{background:#fffaf0f2;border-color:#d6c9ab}
+#tip b{display:block;font-size:13px;margin-bottom:3px}#tip span{display:block;color:#8b9097;font-size:11px}#tip em{display:block;font-style:normal;color:#6b7280;font-size:10px;margin-top:4px}
+#err{position:fixed;top:80px;left:14px;color:#f87171}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="tabs"></div><div id="cap"></div><div id="legend"></div><div id="err"></div><div id="lbl"></div><div id="tip"></div>
+<div id="ui"><button id="e1">Add commit</button><button id="e2">Start a branch</button><button id="e3">Merge a branch</button><button id="e6">Reset</button><button id="th" style="margin-left:auto">Light mode</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const cv=document.getElementById('c'),cap=document.getElementById('cap'),lbl=document.getElementById('lbl'),tip=document.getElementById('tip');
+if(!window.THREE){document.getElementById('err').textContent='three.js did not load (offline or blocked CDN).';throw new Error('no THREE')}
+let R;try{R=new THREE.WebGLRenderer({canvas:cv,antialias:true})}catch(e){document.getElementById('err').textContent='WebGL is not available.';throw e}
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),Cam=new THREE.PerspectiveCamera(50,2,.1,200);
+function size(){const w=innerWidth,h=innerHeight;R.setSize(w,h,false);Cam.aspect=w/h;Cam.updateProjectionMatrix()}size();addEventListener('resize',size);
+const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+const PD={add:true,ink:0xffffff,line:0x9fb4d0,wire:0xaab8cc,sig:0xffffff,bg:'#0e0f11'};
+const PL={add:false,ink:0x1f1f1f,line:0x1f1f1f,wire:0x1f1f1f,sig:0xa21caf,bg:'#f5efe3'};
+let P=PD,dark=true;
+const GT=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),q=g.createRadialGradient(32,32,0,32,32,32);q.addColorStop(0,'rgba(255,255,255,1)');q.addColorStop(.35,'rgba(255,255,255,.35)');q.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=q;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+const bl=()=>P.add?THREE.AdditiveBlending:THREE.NormalBlending;
+const glow=(s,o)=>{const m=new THREE.Sprite(new THREE.SpriteMaterial({map:GT,color:P.ink,blending:bl(),transparent:true,opacity:o,depthWrite:false}));m.scale.set(s,s,1);return m};
+
+/* ---------- sample history ---------- */
+const BR=['main','feat/theme','feat/slides','feat/charts','feat/story','feat/review'];
+const AUTH={main:'You',theme:'Claude Agent',slides:'Gemini Agent',charts:'DeepSeek Agent'};
+let C,BYID,OPEN,extra;
+const hash=i=>(((i+11)*2654435761)>>>0).toString(16).padStart(8,'0').slice(0,7);
+function seed(){C=[];BYID=new Map();extra=0;
+  const add=(br,msg,parents,au)=>{const c={i:C.length,id:hash(C.length),msg,br,lane:BR.indexOf(br),p:parents.map(x=>x.id),merge:parents.length>1,born:-99,au:au||(br==='main'?'You':'Claude Agent')};C.push(c);BYID.set(c.id,c);return c};
+  const m0=add('main','init: project skeleton',[]),m1=add('main','add README and deck folder',[m0]),m2=add('main','set up export script',[m1]);
+  let t1=add('feat/theme','theme: colour tokens',[m2],'Claude Agent'),s1=add('feat/slides','slides: title slide',[m2],'Gemini Agent'),t2=add('feat/theme','theme: type scale',[t1],'Claude Agent'),s2=add('feat/slides','slides: market slide',[s1],'Gemini Agent'),t3=add('feat/theme','theme: helper functions',[t2],'Claude Agent');
+  const M1=add('main','merge: feat/theme into main',[m2,t3]);
+  const c1=add('feat/charts','charts: bar helper',[M1],'DeepSeek Agent'),s3=add('feat/slides','slides: team slide',[s2],'Gemini Agent'),c2=add('feat/charts','charts: line helper',[c1],'DeepSeek Agent');
+  const M2=add('main','merge: feat/slides into main',[M1,s3]);
+  const y1=add('feat/story','story: outline',[M2],'Claude Agent'),c3=add('feat/charts','charts: legends',[c2],'DeepSeek Agent');
+  const M3=add('main','merge: feat/charts into main',[M2,c3]);
+  const y2=add('feat/story','story: first draft',[y1],'Claude Agent'),r1=add('feat/review','review: fix slide 4 overlap',[M3],'Gemini Agent');
+  const M4=add('main','merge: feat/story into main',[M3,y2]);
+  add('feat/review','review: spacing pass',[r1],'Gemini Agent');
+  add('main','fix: export path',[M4]);
+  OPEN=['feat/review'];
+}
+const tip_=c=>c.i;
+const lastOf=br=>{for(let i=C.length-1;i>=0;i--)if(C[i].br===br)return C[i];return null};
+const ago=i=>{const h=(C.length-1-i)*7;return h<1?'just now':h<24?h+'h ago':Math.floor(h/24)+'d ago'};
+function addCommit(br,msg,parents){const c={i:C.length,id:hash(C.length),msg,br,lane:BR.indexOf(br),p:parents.map(x=>x.id),merge:parents.length>1,born:performance.now()/1000,au:br==='main'?'You':'Claude Agent'};C.push(c);BYID.set(c.id,c);return c}
+function evCommit(){const br=OPEN[0]||'main',last=lastOf(br);if(!last)return;addCommit(br,(br==='main'?'fix':'wip')+': change '+(++extra),[last]);rebuild()}
+function evBranch(){const name='feat/task-'+(++extra);BR.includes(name)||BR.push(name);const base=lastOf('main');addCommit(name,'start: '+name,[base]);OPEN.push(name);rebuild()}
+function evMerge(){const br=OPEN.shift();if(!br){return}const m=lastOf('main'),t=lastOf(br);addCommit('main','merge: '+br+' into main',[m,t]);rebuild()}
+
+/* ---------- scenes ---------- */
+const hov={c:null};let OBJ={},cur=0,SC=null;
+function curveFor(kind,A,B){
+  if(kind==='rings'){const mid=A.clone().add(B).multiplyScalar(.5);const out=mid.clone().setZ(0).normalize().multiplyScalar(.45);return new THREE.QuadraticBezierCurve3(A.clone(),mid.add(out),B.clone())}
+  if(kind==='timeline'){const dx=(B.x-A.x)*.5;return new THREE.CubicBezierCurve3(A.clone(),A.clone().add(V(dx,0,0)),B.clone().sub(V(dx,0,0)),B.clone())}
+  const dy=(B.y-A.y)*.5;return new THREE.CubicBezierCurve3(A.clone(),A.clone().add(V(0,dy,0)),B.clone().sub(V(0,dy,0)),B.clone())}
+function build(kind,posOf){
+  const g=new THREE.Group(),pts=new Map(),edges=[];
+  C.forEach(c=>{const pos=posOf(c);const dot=new THREE.Mesh(new THREE.SphereGeometry(c.merge?.1:.085,14,14),new THREE.MeshBasicMaterial({color:P.ink}));dot.position.copy(pos);
+    const halo=glow(c.merge?.9:.6,P.add?.5:.2);halo.position.copy(pos);g.add(dot,halo);
+    let ring=null;if(c.merge){ring=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([...Array(33)].map((_,k)=>V(Math.cos(k/32*6.2832)*.19,Math.sin(k/32*6.2832)*.19,0))),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.7}));ring.position.copy(pos);g.add(ring)}
+    pts.set(c.id,{c,pos,dot,halo,ring})});
+  C.forEach(c=>c.p.forEach(pid=>{const a=pts.get(pid),b=pts.get(c.id);if(!a)return;const cu=curveFor(kind,a.pos,b.pos);
+    const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(cu.getPoints(26)),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.4}));g.add(line);edges.push({a:a.c,b:c,line})}));
+  return {g,pts,edges}}
+function mkLabels(show){lbl.innerHTML='';const els=new Map();C.forEach(c=>{const d=document.createElement('div');d.className='lab';d.innerHTML=`${c.id.slice(0,7)==='x'?'':''}<span>${c.msg}</span><i>${c.id} · ${c.br} · ${ago(c.i)}</i>`;d.style.display=show(c)?'':'none';lbl.appendChild(d);els.set(c.id,d)});return els}
+
+const KINDS={
+spine(){const SY=.56,LX=[0,-1.9,1.9,-3.5,3.5,-5.1,5.1,-6.7,6.7],pos=c=>V(LX[c.lane]||0,c.i*SY,0);
+  const B=build('spine',pos);const rails=[];BR.forEach((b,l)=>{const cs=C.filter(c=>c.br===b);if(cs.length<2)return;rails.push(new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos(cs[0]),pos(cs[cs.length-1])]),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.12})))});rails.forEach(r=>B.g.add(r));
+  const labs=mkLabels(()=>true);let scroll=0;addEventListener('wheel',e=>{if(cur===0)scroll=Math.max(-6,Math.min(6,scroll-e.deltaY*.004))},{passive:true});
+  return {...B,labs,cap:'Spine: newest at the top, like today\'s list. `main` is the central spine and each branch arcs out and merges back. Scroll to travel through time; the message column stays on the right.',
+    cam(t){const top=C.length*SY,y=Math.max(2.6,top-3.4)+scroll;return {p:V(mx*1.2+2.2,y+my*-.5,Math.max(11,17/Cam.aspect)),l:V(2.2,y,0)}},
+    labelPos(c){return V(5.4,c.i*SY,0)},labelLeft:true,labelShow:()=>true}},
+timeline(){const SX=.72,LZ=[0,-1.3,1.3,-2.6,2.6,-3.9,3.9],pos=c=>V(c.i*SX,0,LZ[c.lane]||0);
+  const B=build('timeline',pos);BR.forEach((b,l)=>{const cs=C.filter(c=>c.br===b);if(cs.length<2)return;B.g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos(cs[0]),pos(cs[cs.length-1])]),new THREE.LineBasicMaterial({color:P.line,transparent:true,opacity:.1})))});
+  const gr=new THREE.GridHelper(40,40,P.line,P.line);gr.material.transparent=true;gr.material.opacity=.06;gr.position.set(C.length*SX/2,-.6,0);B.g.add(gr);
+  const labs=mkLabels(c=>c.i>=C.length-2);
+  return {...B,labs,cap:'Timeline: time runs left to right and each branch is its own depth lane. The camera glides to follow the newest commit; branch and merge curves are drawn between the lanes.',
+    cam(t){const x=C.length*SX-3.5;return {p:V(x+mx*1.5,4.6-my*.8,7.5+Math.max(0,6/Cam.aspect-3)),l:V(x+1,0,0)}},
+    labelPos(c){return V(c.i*SX,.4,pos(c).z)},labelLeft:false,labelShow:c=>c.i>=C.length-2}},
+rings(){const pos=c=>{const a=C.length-1-c.i,an=a*.66+.4,r=1.5+a*.2;return V(Math.cos(an)*r,Math.sin(an)*r*.82,(c.lane%2?1:-1)*c.lane*.28)};
+  const B=build('rings',pos);const core=new THREE.Mesh(new THREE.IcosahedronGeometry(.5,1),new THREE.MeshBasicMaterial({color:P.wire,wireframe:true,transparent:true,opacity:.45}));B.g.add(core);const cg=glow(2.4,P.add?.5:.2);B.g.add(cg);
+  const labs=mkLabels(c=>c.i>=C.length-3);
+  return {...B,labs,core,cap:'Rings: the PM at the centre and history growing outward in rings, newest nearest the core. Branches sit on different depths, and merges draw curves back toward the middle.',
+    cam(t){const a=t*.12+mx*.6;return {p:V(Math.sin(a)*3.5,my*-1.2,Math.max(11,13/Cam.aspect)),l:V(0,0,0)}},
+    labelPos(c){return pos(c).add(V(0,.35,0))},labelLeft:false,labelShow:c=>c.i>=C.length-3}}
+};
+const NAMES=['Spine','Timeline','Rings'],KEYS=['spine','timeline','rings'];
+let mx=0,my=0;addEventListener('pointermove',e=>{mx=e.clientX/innerWidth*2-1;my=e.clientY/innerHeight*2-1;mouse.x=e.clientX;mouse.y=e.clientY});const mouse={x:0,y:0};
+const clk=new THREE.Clock();
+function rebuild(){S.children.slice().forEach(o=>S.remove(o));SC=KINDS[KEYS[cur]]();S.add(SC.g);S.background=new THREE.Color(P.bg);cap.textContent=SC.cap;
+  document.getElementById('legend').innerHTML=BR.filter(b=>C.some(c=>c.br===b)).map(b=>`<span>${b}</span>`).join('');
+  document.querySelectorAll('#tabs button').forEach((b,k)=>b.classList.toggle('on',k===cur))}
+NAMES.forEach((n,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+n;b.onclick=()=>{cur=i;rebuild()};document.getElementById('tabs').appendChild(b)});
+e1.onclick=evCommit;e2.onclick=evBranch;e3.onclick=evMerge;e6.onclick=()=>{BR.length=6;seed();rebuild()};
+th.onclick=()=>{dark=!dark;P=dark?PD:PL;document.body.classList.toggle('light',!dark);th.textContent=dark?'Light mode':'Dark mode';rebuild()};
+seed();rebuild();window.go=i=>{cur=i;rebuild()};
+const vv=V(0,0,0);
+(function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05),t=clk.elapsedTime,W=innerWidth,H=innerHeight;
+  const cm=SC.cam(t);Cam.position.lerp(cm.p,.07);Cam.lookAt(cm.l);
+  // hover: nearest commit on screen
+  let best=null,bd=18;SC.pts.forEach(p=>{vv.copy(p.pos).project(Cam);const sx=(vv.x*.5+.5)*W,sy=(-vv.y*.5+.5)*H,d=Math.hypot(sx-mouse.x,sy-mouse.y);if(vv.z<1&&d<bd){bd=d;best=p.c}});hov.c=best;
+  SC.pts.forEach(p=>{const c=p.c,age=t-c.born,pop=c.born>0&&age<.9?Math.sin(Math.min(1,age/.9)*Math.PI*.5)*1.0+(age<.45?age/.45*.4:.4*(1-(age-.45)/.45)):1,h=hov.c===c;
+    p.dot.scale.setScalar(Math.max(.01,pop)*(h?1.7:1));p.halo.scale.setScalar((c.merge?.9:.6)*Math.max(.01,pop)*(h?2.2:1)*(c.born>0&&age<.9?1+(1-age/.9)*2.5:1));if(p.ring)p.ring.scale.setScalar(Math.max(.01,pop));
+    p.halo.material.opacity=(P.add?.5:.2)*(h?1.6:1)});
+  SC.edges.forEach(e=>{const on=hov.c&&(e.a===hov.c||e.b===hov.c);e.line.material.opacity=on?.95:.4});
+  if(SC.core){SC.core.rotation.y=t*.3}
+  // labels
+  SC.labs.forEach((d,id)=>{const c=BYID.get(id),show=SC.labelShow(c),isH=hov.c===c;d.style.display=(show||isH)?'':'none';d.classList.toggle('hot',isH);if(!(show||isH))return;
+    vv.copy(SC.labelPos(c)).project(Cam);const x=(vv.x*.5+.5)*W,y=(-vv.y*.5+.5)*H;d.style.transform=`translate(${x+(SC.labelLeft?0:8)}px,${y}px) translate(0,-50%)`;d.style.opacity=vv.z<1&&y>50&&y<H-50?1:0});
+  if(hov.c){const c=hov.c;tip.innerHTML=`<b>${c.msg}</b><span>${c.id} · ${c.br}</span><span>${c.au} · ${ago(c.i)}</span><em>right-click for actions</em>`;tip.style.display='block';tip.style.left=Math.min(W-340,mouse.x+16)+'px';tip.style.top=Math.min(H-110,mouse.y+16)+'px'}else tip.style.display='none';
+  R.render(S,Cam)})();
+</script></body></html>

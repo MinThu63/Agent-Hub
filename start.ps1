@@ -1,4 +1,4 @@
-# Starts Agent Graph (all your projects) with the right settings.
+# Starts Agent Hub (all your projects) with the right settings.
 # Usage:  .\start.ps1                      start with the projects you added before
 #         .\start.ps1 C:\path\to\project   also add that project
 #         .\start.ps1 3005                 use another port (default 3000)

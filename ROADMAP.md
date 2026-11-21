@@ -1,4 +1,4 @@
-# Agent Graph — roadmap
+# Agent Hub — roadmap
 
 ## Done
 - Live git graph: worktrees, branches, commits, agent status on the graph

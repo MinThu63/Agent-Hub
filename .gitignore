@@ -1,3 +1,6 @@
 node_modules/
 *.log
+.agent-hub/
 .agent-graph/
+dist/
+.tmpbuild/

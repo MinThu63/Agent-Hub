@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Graph</title>
+<title>Agent Hub</title>
 <script>
 // Pick the theme before the page paints (no flash): the saved choice, otherwise the system setting.
 (function(){var t=null;try{t=localStorage.getItem('ag-theme')}catch(e){}
@@ -299,7 +299,7 @@
 </head>
 <body>
 <header id="top">
-  <b class="logo">Agent Graph</b>
+  <b class="logo">Agent Hub</b>
   <div id="projbar" aria-label="Projects"></div>
   <span class="chip" id="agentsChip" hidden>0 agents</span>
   <button class="chip need" id="needChip" hidden></button>
@@ -379,7 +379,7 @@
     <b style="font:600 17px var(--serif)">Add a project</b>
     <label>Project folder</label>
     <input id="pPath" placeholder="C:\Users\you\projects\my-app" required autocomplete="off">
-    <div class="hint">Any folder. If it isn't a Git project yet, Agent Graph can set it up for you (you'll be asked first). Your own files are never changed.</div>
+    <div class="hint">Any folder. If it isn't a Git project yet, Agent Hub can set it up for you (you'll be asked first). Your own files are never changed.</div>
     <label>Name (optional)</label>
     <input id="pName" placeholder="my-app" autocomplete="off">
     <div id="pSetup" class="ask" hidden></div>
@@ -474,12 +474,12 @@ function renderOverviewClassic(){
       body=`<div class="pstats"><span><i class="badge s-running"></i>${cnt('running')} working</span><span><i class="badge s-waiting"></i>${cnt('waiting')} waiting</span><span><i class="badge s-done"></i>${cnt('done')} done</span></div>
         ${need?`<div class="pneed">${need} thing${need>1?'s':''} need${need>1?'':'s'} your approval</div>`:''}
         <div class="cs">Latest: ${esc((st.commits[0]?.msg||'no commits').slice(0,64))}</div>`}
-    return `<div class="pcard ${p.id===CUR?'cur':''}" data-go="${p.id}"><div class="ct"><b>${esc(p.name)}</b><span class="sp"></span><button data-rm="${p.id}" title="Remove from Agent Graph (your files stay untouched)">×</button></div><div class="cs path">${esc(p.path)}</div>${body}</div>`};
+    return `<div class="pcard ${p.id===CUR?'cur':''}" data-go="${p.id}"><div class="ct"><b>${esc(p.name)}</b><span class="sp"></span><button data-rm="${p.id}" title="Remove from Agent Hub (your files stay untouched)">×</button></div><div class="cs path">${esc(p.path)}</div>${body}</div>`};
   v.innerHTML=`<div class="bhead"><h3>Your projects</h3><p>${ids.length?'Each project has its own PM and its own team of agents. Pick one to work in it.':'Add your first project to get started.'}</p></div>
     <div class="pgrid">${ids.map(id=>card(PROJ[id])).join('')}<div class="pcard addcard" id="ovAdd"><b>+ Add a project</b><div class="cs">A folder that is a Git project with at least one commit.</div></div></div>`;
   v.querySelectorAll('[data-go]').forEach(c=>c.onclick=e=>{if(e.target.closest('[data-rm]'))return;if(GLOBAL.includes(VIEW))VIEW='command';selectProject(c.dataset.go)});
   v.querySelectorAll('[data-rm]').forEach(b=>b.onclick=e=>{e.stopPropagation();const p=PROJ[b.dataset.rm];
-    if(confirm(`Remove “${p.name}” from Agent Graph?\n\nYour files and Git history are not touched. Any agents running in it will be stopped.`))send({type:'hub_remove',id:p.id})});
+    if(confirm(`Remove “${p.name}” from Agent Hub?\n\nYour files and Git history are not touched. Any agents running in it will be stopped.`))send({type:'hub_remove',id:p.id})});
   $('#ovAdd').onclick=openProjDlg}
 // ---------- Projects, 3D "Constellation": every project is a wire orb in space, with a ghost orb to add one ----------
 const CST={ready:false,failed:false,items:new Map(),ghost:null,raf:0,dark:null,hover:null,mx:-999,my:-999,dist:18,P:null};
@@ -497,7 +497,7 @@ function cstInit(){
   cv.addEventListener('click',()=>{const h=C.hover;if(!h)return;if(h==='ghost')openProjDlg();else{if(GLOBAL.includes(VIEW))VIEW='command';selectProject(h)}});
   document.addEventListener('visibilitychange',cstStart);
   addEventListener('resize',()=>{if(VIEW==='overview'){clearTimeout(C.rt);C.rt=setTimeout(renderOverview,150)}});
-  C.fit=()=>{const n=C.n||1,cols=C.cols||n,rows=Math.ceil(n/cols),needW=((cols-1)/2*5.2+3.4),needH=((rows-1)/2*4.8+3.6),t=Math.tan(24*Math.PI/180);C.dist=Math.max(11,needW/(t*C.cam.aspect),needH/t)*1.04};
+  C.fit=()=>{const n=C.n||1,cols=C.cols||n,rows=Math.ceil(n/cols),m=C.maxSz||1,needW=((cols-1)/2*5.4+3.6*m),needH=((rows-1)/2*5.8+1.1+4.1*m),t=Math.tan(24*Math.PI/180);C.dist=Math.max(11,needW/(t*C.cam.aspect),needH/t)*1.06};
   cstApplyTheme(true);
 }
 function cstDispose(o){o.traverse(x=>{if(x.geometry)x.geometry.dispose();if(x.material)x.material.dispose()})}
@@ -534,18 +534,19 @@ function cstPJ(id){
 }
 function cstSync(){
   const C=CST;if(!C.ready)return;const T=C.T,ids=Object.keys(PROJ);
-  const n=ids.length+1;C.n=n;C.cols=Math.min(n,Math.max(3,Math.ceil(Math.sqrt(n*1.8))));C.fit();
+  const n=ids.length+1;C.n=n;C.cols=Math.min(n,Math.max(3,Math.ceil(Math.sqrt(n*1.8))));
+  C.maxSz=Math.max(.75,...ids.map(id=>{const d=cstPJ(id);return .75+Math.min(1,(d.run+d.wait+d.done)/8)*.5}));C.fit();
   $('#ovTitle').innerHTML='<b>Your projects</b><span>'+(ids.length?'Each project has its own PM and its own team of agents. Pick one to work in it.':'Add your first project to get started.')+'</span>';
-  const slot=i=>{const col=i%C.cols,row=Math.floor(i/C.cols),inRow=Math.min(C.cols,n-row*C.cols);return new T.Vector3((col-(inRow-1)/2)*5.2,((Math.ceil(n/C.cols)-1)/2-row)*4.8+Math.sin(i*1.7)*.9,Math.cos(i*1.3)*.8)};
+  const slot=i=>{const col=i%C.cols,row=Math.floor(i/C.cols),inRow=Math.min(C.cols,n-row*C.cols);return new T.Vector3((col-(inRow-1)/2)*5.4,((Math.ceil(n/C.cols)-1)/2-row)*5.8+Math.sin(i*1.7)*.5,Math.cos(i*1.3)*.8)};
   const seen=new Set();
   ids.forEach((id,i)=>{seen.add(id);const d=cstPJ(id),sz=.75+Math.min(1,(d.run+d.wait+d.done)/8)*.5,sig=[d.on,d.run,d.wait,d.done,d.cur].join();
     let it=C.items.get(id);if(!it){it={id,holder:null,sig:'',tg:document.createElement('div'),pos:slot(i).clone(),sz};
-      it.tg.className='ovtag';it.tg.innerHTML='<b></b><span class="s"></span><span class="n"></span><button class="x" title="Remove from Agent Graph (your files stay untouched)">×</button>';C.lbl.appendChild(it.tg);C.items.set(id,it)}
+      it.tg.className='ovtag';it.tg.innerHTML='<b></b><span class="s"></span><span class="n"></span><button class="x" title="Remove from Agent Hub (your files stay untouched)">×</button>';C.lbl.appendChild(it.tg);C.items.set(id,it)}
     if(!it.holder||it.sig!==sig){if(it.holder){C.sc.remove(it.holder);cstDispose(it.holder)}const o=cstOrb(d,sz,d.cur);it.orb=o;it.holder=o.holder;it.holder.position.copy(it.pos);C.sc.add(it.holder);it.sig=sig;it.sz=sz}
     it.target=slot(i);it.d=d;
     const q=it.tg;q.querySelector('b').textContent=d.name;q.querySelector('.s').textContent=d.on?`${d.run} working · ${d.wait} waiting · ${d.done} done`:d.status;
     const nl=q.querySelector('.n');nl.textContent=d.need?`${d.need} thing${d.need>1?'s':''} need${d.need>1?'':'s'} your approval`:'';nl.style.display=d.need?'':'none';
-    q.classList.toggle('cur',d.cur);q.querySelector('.x').onclick=e=>{e.stopPropagation();if(confirm(`Remove “${d.name}” from Agent Graph?\n\nYour files and Git history are not touched. Any agents running in it will be stopped.`))send({type:'hub_remove',id})}});
+    q.classList.toggle('cur',d.cur);q.querySelector('.x').onclick=e=>{e.stopPropagation();if(confirm(`Remove “${d.name}” from Agent Hub?\n\nYour files and Git history are not touched. Any agents running in it will be stopped.`))send({type:'hub_remove',id})}});
   for(const [id,it] of [...C.items])if(!seen.has(id)){if(it.holder){C.sc.remove(it.holder);cstDispose(it.holder)}it.tg.remove();C.items.delete(id)}
   if(!C.ghost){C.ghost={g:null,tg:document.createElement('div'),pos:slot(n-1).clone(),hv:0};C.ghost.tg.className='ovtag ghost';C.ghost.tg.innerHTML='<b>+ Add a project</b><span class="s">A folder that is a Git project with at least one commit.</span>';C.lbl.appendChild(C.ghost.tg)}
   if(!C.ghost.g){const gh=cstGhost();C.ghost.g=gh.g;C.ghost.sph=gh.sph;C.ghost.gl=gh.gl;C.ghost.g.position.copy(C.ghost.pos);C.sc.add(C.ghost.g)}
@@ -695,10 +696,10 @@ function showSetup(s){
   $('#pGo').disabled=false;
   if(s.capped){const x=$('#pErr');x.textContent='That folder has more than 20,000 files, which is too many to set up automatically. Choose the folder of one project instead.';x.hidden=false;return}
   const n=s.files.toLocaleString()+(s.files===1?' file':' files'),size=fmtBytes(s.bytes),what=s.kind==='init'
-    ?(s.empty?'This folder is empty. Agent Graph can start a new project here: it will run <code>git init</code> and make an empty first commit. Then you can ask the PM to build something.'
-      :`This folder isn't a Git project yet. Agent Graph can set it up: it will run <code>git init</code> and save your current files (about ${n}, ${size}) as the first commit.`)
-    :(s.empty?'This Git project has no commits yet. Agent Graph can make an empty first commit.'
-      :`This Git project has no commits yet. Agent Graph can save your current files (about ${n}, ${size}) as its first commit.`);
+    ?(s.empty?'This folder is empty. Agent Hub can start a new project here: it will run <code>git init</code> and make an empty first commit. Then you can ask the PM to build something.'
+      :`This folder isn't a Git project yet. Agent Hub can set it up: it will run <code>git init</code> and save your current files (about ${n}, ${size}) as the first commit.`)
+    :(s.empty?'This Git project has no commits yet. Agent Hub can make an empty first commit.'
+      :`This Git project has no commits yet. Agent Hub can save your current files (about ${n}, ${size}) as its first commit.`);
   $('#pSetup').innerHTML=`<b>Set this folder up?</b><div class="pm">${what}</div>${s.empty?'':'<div class="pm">Passwords and junk (<code>.env</code> files, keys, <code>node_modules</code>, logs) are left out. Nothing is uploaded anywhere.</div>'}`;
   $('#pSetup').hidden=false;$('#pErr').hidden=true;SETUP_OK=true;$('#pGo').textContent='Set up and add'}
 $('#pPath').addEventListener('input',resetSetup); // a different folder needs its own confirmation
@@ -994,7 +995,7 @@ function boardTasks(){
     out.push({plan:false,branch:m.branch,title:m.branch,agent:'',state:'merged',hash:m.hash})});
   return out}
 // ---------- Board, 3D "Lanes" look: the PM on the left, main on the right, one lane per task ----------
-const BOARD={ready:false,failed:false,nodes:new Map(),dying:[],pulse:0,raf:0,mx:0,my:0,dist:11,dark:null,sig:'',merged:0};
+const BOARD={ready:false,failed:false,nodes:new Map(),dying:[],pulse:0,raf:0,mx:0,my:0,dist:11,dark:null,sig:'',merged:0,scroll:0,maxScroll:0};
 const BSX=[-4.2,-1.4,1.6],BPMX=-6.2,BMX=6.2;
 function boardInit(){
   const T=window.THREE,wrap=$('#board3d'),cv=$('#boardCv'),B=BOARD;B.T=T;
@@ -1012,11 +1013,12 @@ function boardInit(){
   const mk=(cls,html)=>{const d=document.createElement('div');d.className=cls;if(html)d.innerHTML=html;B.lbl.appendChild(d);return d};
   B.hdr=[...BSX,BMX].map(()=>mk('mtag mhd'));B.pmTag=mk('mtag');B.mainTag=mk('mtag');B.pmHit=mk('mhit big');B.mainHit=mk('mhit big');
   B.pmHit.onclick=()=>{if(PANEL!==PM)openPanel(PM)};B.pmHit.title='Talk to the PM';B.pmTag.textContent='PM';
-  B.title=mk('btitle');B.foot=mk('mfoot');
+  B.title=mk('btitle');B.foot=mk('mfoot');B.hint=mk('mtag sm');
   B.empty=mk('mtag empty','<b>No tasks yet.</b><br>Ask the PM for something and its plan will appear here.');B.empty.onclick=()=>{if(PANEL!==PM)openPanel(PM);else $('#chatIn').focus()};
   new ResizeObserver(()=>{const w=wrap.clientWidth,h=wrap.clientHeight;if(!w||!h)return;r.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();B.dist=Math.max(11,15.5/cam.aspect)}).observe(wrap);
   wrap.addEventListener('pointermove',e=>{const b=wrap.getBoundingClientRect();B.mx=(e.clientX-b.left)/b.width*2-1;B.my=(e.clientY-b.top)/b.height*2-1});
   wrap.addEventListener('pointerleave',()=>{B.mx=B.my=0});
+  wrap.addEventListener('wheel',e=>{if(B.maxScroll>0){B.scroll=Math.max(0,Math.min(B.maxScroll,B.scroll+e.deltaY*.005));e.preventDefault()}},{passive:false});
   document.addEventListener('visibilitychange',boardStart);
   addEventListener('resize',()=>{if(VIEW==='board'){clearTimeout(B.rt);B.rt=setTimeout(renderBoard,150)}});
 }
@@ -1071,7 +1073,8 @@ function boardButtons(n,k,a,toStart){
 }
 function boardSync(){
   const B=BOARD;if(!B.ready||!S)return;
-  const tasks=boardTasks(),live=tasks.filter(k=>k.state!=='merged'),seen=new Set();
+  const tasks=boardTasks(),seen=new Set();let live=tasks.filter(k=>k.state!=='merged');
+  if(live.length>7){const rank={running:0,waiting:1,done:2,stopped:3,todo:4};live=live.slice().sort((a,b)=>(rank[a.state]??5)-(rank[b.state]??5))}
   B.merged=tasks.filter(k=>k.state==='merged').length;
   live.forEach((k,i)=>{const key=k.branch;seen.add(key);let n=B.nodes.get(key);if(!n){n=boardMakeNode(key,0);B.nodes.set(key,n)}
     const a=S.worktrees.find(w=>w.br===key)?.agent;n.k=k;n.a=a;n.st=boardStage(k);n.state=k.state;n.idx=i;
@@ -1104,22 +1107,24 @@ function boardFrame(){
   const T=B.T,P=B.P,dt=Math.min(B.clk.getDelta(),.05),time=B.clk.elapsedTime,nodes=[...B.nodes.values()].sort((a,b)=>a.idx-b.idx),n=nodes.length;
   B.cam.position.lerp(new T.Vector3(B.mx*1.1,.3-B.my*.6,B.dist),.08);B.cam.lookAt(0,0,0);
   B.pm.rotation.y=time*(B.pmRun?.9:.3);B.main.rotation.y=-time*.2;B.main.scale.setScalar(1+B.pulse*.25);B.mg.scale.setScalar(3+B.pulse*2.5);B.pulse*=.95;B.pmg.scale.setScalar(2.2+(B.pmRun?.4+Math.sin(time*4)*.15:0));
-  const sp=Math.min(1.2,4.8/Math.max(1,n-1));
-  nodes.forEach((v,i)=>{const st=v.st,ty=((n-1)/2-i)*sp,tx=st==='planned'?BSX[0]:st==='working'?BSX[1]:BSX[2];
+  const crowded=n>7,sp=crowded?1.15:Math.min(1.2,4.8/Math.max(1,n-1));B.maxScroll=crowded?Math.max(0,(n-1)*sp-5.2):0;B.scroll=Math.max(0,Math.min(B.maxScroll,B.scroll));
+  nodes.forEach((v,i)=>{const st=v.st,ty=(crowded?2.6-i*sp+B.scroll:((n-1)/2-i)*sp),tx=st==='planned'?BSX[0]:st==='working'?BSX[1]:BSX[2];
     v.pos.x+=(tx-v.pos.x)*.06;v.pos.y+=(ty-v.pos.y)*.06;
     v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);
+    const off=Math.abs(v.pos.y)>3.3;v.off=off;v.dot.visible=v.halo.visible=v.lane.visible=!off;
     const sw=v.state==='waiting'?.5+.5*Math.sin(time*5):0,idle=v.state==='stopped';
     v.halo.scale.setScalar(idle?.7:1+sw*1.1+(v.state==='done'?.5:0));v.halo.material.opacity=idle?P.hIdle:P.h0+sw*P.h1;
     v.dot.material.color.set(idle?P.idle:P.ink);
-    const lp=v.lane.geometry.attributes.position;lp.setY(0,v.pos.y);lp.setY(1,v.pos.y);lp.needsUpdate=true;v.lane.material.opacity=idle?.07:.14;
-    const pp=v.pul.geometry.attributes.position;for(let k=0;k<6;k++){const a=time*2.2+k*1.05;pp.setXYZ(k,v.pos.x+Math.cos(a)*.38,v.pos.y+Math.sin(a)*.38,0)}pp.needsUpdate=true;v.pul.visible=v.state==='running';
-    const sg=v.sig.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*.4)%1;sg.setXYZ(k,BPMX+.8+(v.pos.x-BPMX-.8)*v.ph[k],v.pos.y,0)});sg.needsUpdate=true;v.sig.visible=v.state==='running'});
+    const lp=v.lane.geometry.attributes.position;lp.setY(0,v.pos.y);lp.setY(1,v.pos.y);lp.needsUpdate=true;v.lane.material.opacity=idle?.09:.22;
+    const pp=v.pul.geometry.attributes.position;for(let k=0;k<6;k++){const a=time*2.2+k*1.05;pp.setXYZ(k,v.pos.x+Math.cos(a)*.38,v.pos.y+Math.sin(a)*.38,0)}pp.needsUpdate=true;v.pul.visible=v.state==='running'&&!off;
+    const sg=v.sig.geometry.attributes.position;v.ph.forEach((f,k)=>{v.ph[k]=(f+dt*.4)%1;sg.setXYZ(k,BPMX+.8+(v.pos.x-BPMX-.8)*v.ph[k],v.pos.y,0)});sg.needsUpdate=true;v.sig.visible=v.state==='running'&&!off});
   for(let i=B.dying.length-1;i>=0;i--){const v=B.dying[i];v.fly=Math.min(1,v.fly+dt*.8);const f=v.fly<.5?2*v.fly*v.fly:1-Math.pow(-2*v.fly+2,2)/2;
     v.pos.x+=(BMX-v.pos.x)*(.04+f*.12);v.pos.y+=(0-v.pos.y)*(.04+f*.12);v.dot.position.copy(v.pos);v.halo.position.copy(v.pos);v.pul.visible=v.sig.visible=false;
     if(Math.hypot(BMX-v.pos.x,v.pos.y)<.35||v.fly>=1){B.pulse=1;boardFree(v);B.dying.splice(i,1)}}
   const w=B.wrap.clientWidth,h=B.wrap.clientHeight,vv=new T.Vector3();
   const place=(el,x,y,dx,dy,left)=>{vv.set(x,y,0).project(B.cam);el.style.transform=`translate(${(vv.x*.5+.5)*w+(dx||0)}px,${(-vv.y*.5+.5)*h+(dy||0)}px) translate(${left?'0':'-50%'},-50%)`};
-  nodes.forEach(v=>{place(v.hitEl,v.pos.x,v.pos.y);place(v.tag,v.pos.x,v.pos.y+.42,0,-4);place(v.sub,v.pos.x,v.pos.y-.4,0,4);place(v.btns,v.pos.x,v.pos.y,26,0,true)});
+  nodes.forEach(v=>{place(v.hitEl,v.pos.x,v.pos.y);place(v.tag,v.pos.x,v.pos.y+.42,0,-4);place(v.sub,v.pos.x,v.pos.y-.4,0,4);place(v.btns,v.pos.x,v.pos.y,26,0,true);const vis=v.off?'hidden':'';[v.hitEl,v.tag,v.sub,v.btns].forEach(e=>e.style.visibility=vis)});
+  B.hint.style.display=B.maxScroll>0?'':'none';if(B.maxScroll>0){B.hint.textContent='scroll to see all '+n+' tasks';place(B.hint,0,-3.95)}
   [...BSX,BMX].forEach((x,i)=>place(B.hdr[i],x,3.5));place(B.pmTag,BPMX,-1.1);place(B.pmHit,BPMX,0);place(B.mainTag,BMX,-1.4);place(B.mainHit,BMX,0);place(B.empty,0,-.2);
   B.r.render(B.sc,B.cam);
 }

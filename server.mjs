@@ -226,7 +226,7 @@ const broadcast = () => { clearTimeout(timer); timer = setTimeout(async () => {
   try { await tickPlans().catch(e => console.error('plans', e.message));
     const s = JSON.stringify({ type: 'state', state: await readState() });
     for (const c of wss.clients) if (c.readyState === 1) c.send(s);
-    savePm(); } catch (e) { console.error('state', e.message); }
+    savePm(); saveAgents(); } catch (e) { console.error('state', e.message); }
 }, 60); };
 const notify = (msg, error = false) => { const s = JSON.stringify({ type: 'toast', msg, error });
   for (const c of wss.clients) if (c.readyState === 1) c.send(s); };
@@ -652,6 +652,41 @@ function loadPm() {
     mkInbox(pm); addLog(pm, 'Restored your earlier conversation. Agents that were running before the restart have stopped.', 'note');
   } catch {}
 }
+// ---- Agent memory: workers are saved per project so that after a restart they come back as stopped workers
+// (their branch and worktree are still there), ready to be reviewed, merged, resumed or removed ----
+const AG_FILE = PM_FILE.replace(/pm-([0-9a-f]+)\.json$/, 'agents-$1.json');
+let agSavedJson = '', agentsRestored = false;
+function saveAgents() {
+  if (!agentsRestored) return;
+  try {
+    const list = [...agents.values()].filter(a => !a.pm).map(a => ({ branch: a.branch, dir: a.dir, h: a.h, prompt: a.prompt, sessionId: a.sessionId || '', review: a.review || null, log: a.log.slice(-300) }));
+    const json = JSON.stringify({ v: 1, list });
+    if (json === agSavedJson) return;
+    fs.mkdirSync(path.dirname(AG_FILE), { recursive: true }); fs.writeFileSync(AG_FILE, json); agSavedJson = json;
+  } catch {}
+}
+async function restoreAgents() {
+  try {
+    let saved = [];
+    try { saved = JSON.parse(fs.readFileSync(AG_FILE, 'utf8')).list || []; } catch {}
+    const wtRaw = await git(['worktree', 'list', '--porcelain']).catch(() => '');
+    const wts = wtRaw.split('\n\n').map(b => { const o = {}; b.split('\n').forEach(l => { const [k, ...v] = l.split(' '); o[k] = v.join(' '); });
+      return { dir: o.worktree, br: (o.branch || '').replace('refs/heads/', '') }; }).filter(w => w.br && w.br !== MAIN);
+    for (const w of wts) {
+      if (!path.resolve(w.dir).toLowerCase().startsWith(path.resolve(WT_ROOT).toLowerCase())) continue; // only worktrees this tool made
+      if (agents.has(w.br)) continue;
+      const s = saved.find(x => x.branch === w.br);
+      const a = { name: `${w.br}-agent`, status: 'idle', task: 'Stopped', error: 'Stopped', dir: w.dir, branch: w.br, h: s?.h || 'claude',
+        prompt: s?.prompt || 'Work restored after a restart (the original task was not saved)',
+        sessionId: s?.sessionId || '', review: s?.review || null, log: Array.isArray(s?.log) ? s.log : [], ctl: new AbortController() };
+      if (a.review?.status === 'running') { a.review.status = 'error'; a.review.error = 'The app was restarted during this review. Ask again.'; }
+      LOGSEQ = Math.max(LOGSEQ, ...a.log.map(e => e.id || 0));
+      addLog(a, 'The app was restarted, so this worker stopped. Its branch and files are kept: review, merge or resume it.', 'note');
+      agents.set(w.br, a);
+    }
+  } catch (e) { console.error('restore agents', e.message); }
+  agentsRestored = true; broadcast();
+}
 // A short summary of the earlier conversation, given to a fresh PM engine with the boss's next message.
 function buildBriefing(log) {
   const part = [];
@@ -954,7 +989,8 @@ if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: nod
 try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
 catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
 loadPm();
-process.on('exit', savePm);
+await restoreAgents();
+process.on('exit', () => { savePm(); saveAgents(); });
 server.listen(PORT, '127.0.0.1', () => console.log(`Agent Hub → http://localhost:${PORT}  (repo: ${REPO}, main: ${MAIN})`));
 
 // When started by the hub, exit if the hub goes away (so no orphan server keeps a port or agents alive).

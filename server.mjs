@@ -1,22 +1,26 @@
-// Agent Hub server: real git graph + Claude agents in worktrees.
-// Usage: node server.mjs <path-to-git-repo> [port]
-import http from 'node:http';
+// Agent Hub project server: real git graph + Claude agents in worktrees, for ONE project.
+// It opens no network port: the hub starts it as a child process and talks to it over the private
+// Node IPC channel (process.send / process.on('message')). Usage (by the hub only): node server.mjs <repo>
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
-import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { WebSocketServer } from 'ws';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { exec as execCb } from 'node:child_process';
-import { isReadOnlyCommand, isSafeCommand, cmdAllowed, normCmd, canRemember, safeJoin, MIME, overBudget } from './lib.mjs';
+import { isSafeCommand, cmdAllowed, normCmd, canRemember, overBudget } from './lib.mjs';
+
+if (typeof process.send !== 'function') { console.error('server.mjs is started by Agent Hub (desktop app), not on its own.'); process.exit(1); }
+// Messages from the hub can arrive before startup has finished; hold them until the project is loaded.
+let ready = false; const early = [];
+process.on('message', m => { if (ready) onMessage(m); else early.push(m); });
+process.on('disconnect', () => process.exit(0)); // the hub went away: never leave agents running on their own
+const out = obj => { try { if (process.connected) process.send(obj); } catch {} };
 
 const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(process.argv[2] || '.');
-const PORT = Number(process.argv[3] || 3000);
 const WT_ROOT = path.join(path.dirname(REPO), path.basename(REPO) + '-worktrees');
 const CLAUDE_BIN = process.env.CLAUDE_BIN || undefined; // optional override
 
@@ -29,7 +33,7 @@ let MAIN = 'main';
 const agents = new Map(); // branch -> agent
 const pending = new Map(); // requestId -> resolve fn
 const testRes = new Map(); // branch -> { status: running|pass|fail, out, tip, at, code } result of the project's test command
-const previews = new Map(); // branch -> { server, port } static preview of a worktree
+const previews = new Set(); // branches with a preview window open (the desktop app serves the files)
 
 // ---------- project settings, usage, errors ----------
 const SET_FILE = () => PM_FILE.replace(/pm-([0-9a-f]+)\.json$/, 'settings-$1.json');
@@ -38,11 +42,9 @@ function loadSettings() { try { const d = JSON.parse(fs.readFileSync(SET_FILE(),
   settings.testCmd = typeof d.testCmd === 'string' ? d.testCmd.slice(0, 300) : ''; settings.budget = Math.max(0, Number(d.budget) || 0); settings.allow = Array.isArray(d.allow) ? d.allow.filter(x => typeof x === 'string').slice(0, 100) : []; if (Array.isArray(d.tokHist)) tokHist = d.tokHist.filter(x => x && x.t && x.v >= 0); } catch {} }
 function saveSettings() { try { fs.mkdirSync(path.dirname(SET_FILE()), { recursive: true }); fs.writeFileSync(SET_FILE(), JSON.stringify({ ...settings, tokHist: tokHist.slice(-300) })); } catch {} }
 let tokHist = []; // [{t, v}] total tokens after each finished turn, for the Usage chart
-function tokByHarness() { const o = { claude: 0, deepseek: 0, gemini: 0 }; for (const a of [...agents.values(), ...(pm ? [pm] : [])]) o[harnessOf(a)] = (o[harnessOf(a)] || 0) + tokOf(a); for (const [h, g] of Object.entries(gone)) o[h] = (o[h] || 0) + g.tok; return o; }
-function noteTok() { const o = tokByHarness(), v = o.claude + o.deepseek + o.gemini, last = tokHist[tokHist.length - 1]; if (last && last.v === v) return; tokHist.push({ t: Date.now(), v, ...o }); if (tokHist.length > 400) tokHist.splice(0, 100); saveSettings(); }
-let gone = {}; // usage of workers already removed, per harness, so cleaning up doesn't shrink the totals
-const harnessOf = a => (a.pm || a.h === 'pm') ? 'claude' : a.h; // the PM runs on the Claude engine
-function addGone(a) { const g = gone[harnessOf(a)] ||= { tok: 0, busy: 0, turns: 0, calls: 0, agents: 0 }; g.tok += tokOf(a); g.busy += a.busy || 0; g.turns += a.turns || 0; g.calls += a.calls || 0; g.agents++; }
+function noteTok() { const v = totalTokens(), last = tokHist[tokHist.length - 1]; if (last && last.v === v) return; tokHist.push({ t: Date.now(), v, claude: v }); if (tokHist.length > 400) tokHist.splice(0, 100); saveSettings(); }
+let gone = {}; // usage of workers already removed, so cleaning up doesn't shrink the totals
+function addGone(a) { const g = gone.claude ||= { tok: 0, busy: 0, turns: 0, calls: 0, agents: 0 }; g.tok += tokOf(a); g.busy += a.busy || 0; g.turns += a.turns || 0; g.calls += a.calls || 0; g.agents++; }
 const goneTokens = () => Object.values(gone).reduce((n, g) => n + g.tok, 0);
 const tokOf = a => (a.tok?.i || 0) + (a.tok?.o || 0);
 const totalTokens = () => [...agents.values()].reduce((n, a) => n + tokOf(a), 0) + tokOf(pm || {}) + goneTokens();
@@ -145,8 +147,7 @@ async function finishTurn(a) {
   try { // commit leftover work so it shows on the graph
     if ((await git(['status', '--porcelain'], a.dir)).length) {
       await git(['add', '-A'], a.dir);
-      const who = { gemini: 'Gemini', deepseek: 'DeepSeek' }[a.h] || 'Claude';
-      await git(['-c', `user.name=${who} Agent`, '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`], a.dir);
+      await git(['-c', 'user.name=Claude Agent', '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`], a.dir);
     }
   } catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); }
   a.turns = (a.turns || 0) + 1; addBusy(a);
@@ -278,17 +279,14 @@ async function changesFor(branch) {
     testCmd: settings.testCmd, tests: tests ? { status: tests.status, out: tests.out, at: tests.at, code: tests.code, withMain: tests.withMain } : null, preview: previews.has(branch) };
 }
 
-// ---------- broadcast ----------
-const wss = new WebSocketServer({ noServer: true });
+// ---------- broadcast (to the hub, over IPC) ----------
 let timer;
 const broadcast = () => { clearTimeout(timer); timer = setTimeout(async () => {
   try { tickBudget(); tickMergeQueue().catch(e => console.error('queue', e.message)); await tickPlans().catch(e => console.error('plans', e.message)); tickAutoMerge().catch(e => console.error('automerge', e.message));
-    const s = JSON.stringify({ type: 'state', state: await readState() });
-    for (const c of wss.clients) if (c.readyState === 1) c.send(s);
+    out({ type: 'state', state: await readState() });
     savePm(); saveAgents(); } catch (e) { console.error('state', e.message); }
 }, 60); };
-const notify = (msg, error = false) => { const s = JSON.stringify({ type: 'toast', msg, error });
-  for (const c of wss.clients) if (c.readyState === 1) c.send(s); };
+const notify = (msg, error = false) => out({ type: 'toast', msg, error });
 
 // ---------- agents ----------
 const toolLabel = (n, i) => ({
@@ -311,28 +309,6 @@ const askUser = (a, tool, text, via = '') => new Promise(resolve => {
   });
   broadcast();
 });
-
-// DeepSeek runs through the Claude Code engine, pointed at DeepSeek's Anthropic-compatible API
-// (https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code). Key comes from DEEPSEEK_API_KEY.
-const DEEPSEEK_MODEL = /^[\w.\-\[\]]+$/.test(process.env.DEEPSEEK_MODEL || '') ? process.env.DEEPSEEK_MODEL : 'deepseek-flash[1m]';
-function deepseekEnv() {
-  const env = { ...process.env };
-  delete env.ANTHROPIC_API_KEY; delete env.CLAUDE_CODE_OAUTH_TOKEN; // nothing else may win over the DeepSeek token
-  // SECURITY: use an isolated, empty Claude config folder. Otherwise Claude Code sends the user's own
-  // Claude sign-in token to DeepSeek instead of the DeepSeek key (verified against a local fake server).
-  const cfg = path.join(process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub'), 'deepseek-config'); fs.mkdirSync(cfg, { recursive: true });
-  return Object.assign(env, {
-    CLAUDE_CONFIG_DIR: cfg,
-    ANTHROPIC_BASE_URL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/anthropic', // override only for local testing
-    ANTHROPIC_AUTH_TOKEN: process.env.DEEPSEEK_API_KEY,
-    ANTHROPIC_MODEL: DEEPSEEK_MODEL,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: DEEPSEEK_MODEL,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: DEEPSEEK_MODEL,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-flash',
-    CLAUDE_CODE_SUBAGENT_MODEL: 'deepseek-flash',
-    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '786432',
-  });
-}
 
 // Helpers (subagents): Claude Code reports them as task_* events. They are tracked on the parent agent.
 function handleTaskEvent(a, m, calls) {
@@ -370,7 +346,6 @@ async function runClaude(a) {
       ...(a.resumeId ? { resume: a.resumeId } : {}), // a resumed worker picks its earlier conversation back up
       ...(a.pm ? { additionalDirectories: [WT_ROOT] } : {}), // the PM can read every worker's worktree (read-only)
       ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
-      ...(a.h === 'deepseek' ? { env: deepseekEnv() } : {}),
       // The PM can only read: only these built-in tools exist for it, and anything else is denied outright.
       ...(a.pm ? { tools: PM_TOOLS, systemPrompt: pmPrompt() } : {}),
       canUseTool: a.pm
@@ -422,88 +397,22 @@ async function runClaude(a) {
   }
 }
 
-// Gemini CLI driven over ACP (Agent Client Protocol): JSON-RPC lines on stdio.
-const GEMINI_MODEL = /^[\w.-]+$/.test(process.env.GEMINI_MODEL || '') ? process.env.GEMINI_MODEL : 'gemini-3.1-flash-lite';
-// Gemini may report token usage with the answer to a prompt (field names vary by version); count it when present.
-function geminiTokens(a, res) {
-  const u = res?.usage || res?._meta?.usage || res?._meta?.quota?.token_count || res?._meta?.quota || null; if (!u || typeof u !== 'object') return;
-  const n = (...k) => k.map(x => Number(u[x])).find(x => x > 0) || 0;
-  const i = n('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens', 'input_token_count', 'promptTokenCount'), o = n('outputTokens', 'output_tokens', 'candidatesTokens', 'completion_tokens', 'output_token_count', 'candidatesTokenCount');
-  if (!i && !o) return; a.tok ||= { i: 0, o: 0, c: 0 }; a.tok.i += i; a.tok.o += o; noteTok();
-}
-async function runGemini(a) {
-  const dir = a.dir;
-  const p = spawn(`gemini --acp --skip-trust -m ${GEMINI_MODEL}`, { cwd: dir, shell: true, env: process.env, windowsHide: true });
-  const kill = () => { try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F']); } catch {} p.kill(); };
-  a.ctl.signal.addEventListener('abort', kill);
-  let stderr = '', text = '', nextId = 0; const waiting = new Map();
-  p.stderr.on('data', d => { stderr = (stderr + d).slice(-600); });
-  const out = m => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
-  const call = (method, params) => new Promise((resolve, reject) => {
-    const id = ++nextId; waiting.set(id, { resolve, reject }); out({ id, method, params });
-  });
-  const exited = new Promise((_, reject) => p.on('exit', code => {
-    for (const w of waiting.values()) w.reject(new Error(a.ctl.signal.aborted ? 'Stopped' : `Gemini exited (${code}) ${stderr.trim().slice(-200)}`));
-    reject(new Error('exited'));
-  }));
-  exited.catch(() => {});
-  readline.createInterface({ input: p.stdout }).on('line', async line => {
-    let m; try { m = JSON.parse(line); } catch { return; }
-    if (m.method === undefined && m.id && waiting.has(m.id)) {
-      const w = waiting.get(m.id); waiting.delete(m.id);
-      return m.error ? w.reject(new Error(m.error.message || 'Gemini error')) : w.resolve(m.result);
-    }
-    if (m.method === 'session/request_permission') {
-      const opts = m.params.options || [], tc = m.params.toolCall || {};
-      const harmless = ['read', 'search'].includes(tc.kind) || (tc.kind === 'execute' && (isSafeCommand(tc.rawInput?.command || tc.title) || allowed(tc.rawInput?.command)));
-      const ok = harmless || await askUser(a, tc.kind || 'tool', tc.title || 'Gemini action');
-      const pick = ok ? opts.find(o => o.kind === 'allow_once') : opts.find(o => o.kind === 'reject_once');
-      return out({ id: m.id, result: { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } } });
-    }
-    if (m.method === 'session/update') {
-      const u = m.params.update || {};
-      if (u.sessionUpdate === 'tool_call') { a.task = u.title || 'Working'; addLog(a, a.task, 'tool'); broadcast(); }
-      else if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') {
-        text += u.content.text; a.task = text.replace(/\s+/g, ' ').trim().slice(0, 60); broadcast();
-      }
-    } else if (m.id !== undefined && m.method) out({ id: m.id, error: { code: -32601, message: 'Not supported' } });
-  });
-  try {
-    await Promise.race([call('initialize', { protocolVersion: 1, clientCapabilities: {} }), exited]);
-    await Promise.race([call('authenticate', { methodId: 'gemini-api-key' }), exited]);
-    const ns = await Promise.race([call('session/new', { cwd: dir, mcpServers: [] }), exited]);
-    await call('session/set_mode', { sessionId: ns.sessionId, modeId: 'autoEdit' }).catch(() => {}); // edits auto-allowed; shell still asks
-    for (;;) { // one prompt per user message; the process stays alive between turns
-      const t = await Promise.race([a.next(), exited]);
-      if (t === null) break;
-      text = ''; // drop internal chunks (e.g. mode-change notice) emitted before the real answer
-      const res = await Promise.race([call('session/prompt', { sessionId: ns.sessionId, prompt: [{ type: 'text', text: t }] }), exited]);
-      geminiTokens(a, res);
-      if (text.trim()) addLog(a, text.trim(), 'text');
-      await finishTurn(a);
-    }
-  } finally { a.ctl.signal.removeEventListener('abort', kill); kill(); }
-}
-
-async function startAgent(branch, prompt, harness = 'claude', from) {
+async function startAgent(branch, prompt, from) {
   if (agents.has(branch)) throw new Error(`Agent already exists on ${branch}`);
   checkBudget();
   if (from && !/^[0-9a-f]{7,40}$/i.test(from)) throw new Error('Invalid starting commit');
-  if (!['claude', 'gemini', 'deepseek'].includes(harness)) throw new Error('Unknown agent type');
-  if (harness === 'deepseek' && !process.env.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is not set for the server');
-  if (harness === 'gemini' && !process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set for the server');
   const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
   fs.mkdirSync(WT_ROOT, { recursive: true });
   const exists = (await git(['branch', '--list', branch])).length > 0;
   await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, from || MAIN]);
-  const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, h: harness, log: [], ctl: new AbortController() };
+  const a = { name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, h: 'claude', log: [], ctl: new AbortController() };
   mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt); a.since = Date.now();
   agents.set(branch, a); broadcast();
   launch(a);
 }
 function launch(a) {
   (async () => {
-    try { await (a.h === 'gemini' ? runGemini(a) : runClaude(a)); } // claude + deepseek share the Claude engine
+    try { await runClaude(a); }
     catch (e) {
       const stopped = a.ctl.signal.aborted; addBusy(a);
       a.status = 'idle'; a.error = stopped ? 'Stopped' : e.message; a.task = a.error; a.req = null;
@@ -520,8 +429,8 @@ function launch(a) {
   })();
 }
 
-// Bring a stopped worker back on the same branch and worktree. Claude/DeepSeek reopen their earlier conversation;
-// Gemini (or a worker that never got going) starts a fresh session and is told to check what is already done.
+// Bring a stopped worker back on the same branch and worktree. It reopens its earlier conversation; a worker that
+// never got going starts a fresh session and is told to check what is already done.
 function resumeAgent(branch, raw) {
   const a = agents.get(branch);
   if (!a) throw new Error('No agent on this branch');
@@ -530,7 +439,7 @@ function resumeAgent(branch, raw) {
   if (!fs.existsSync(a.dir)) throw new Error('Its worktree is gone — start a new agent on a new branch');
   clearTimeout(a.retryTimer); a.retryAt = 0; a.errKind = '';
   const extra = (raw || '').trim();
-  a.resumeId = a.h !== 'gemini' ? a.sessionId || '' : '';
+  a.resumeId = a.sessionId || '';
   a.ctl = new AbortController(); a.error = null; a.req = null; a.since = Date.now();
   mkInbox(a);
   const msg = a.resumeId
@@ -556,8 +465,7 @@ function sendToAgent(branch, raw) {
 
 // ---------- reviewer: a read-only second opinion on a finished branch ----------
 // A different agent (ideally a different model) reads the diff and leaves comments. It can only read:
-// Claude/DeepSeek get Read/Glob/Grep, Gemini runs in plan mode and every permission request is refused.
-const defaultReviewer = author => { const w = WORKERS(); return w.find(k => k !== author) || w[0]; };
+// It is a fresh Claude session (no memory of how the work was built) that only has Read/Glob/Grep.
 
 // Number the new-file lines ("L12: ...") so the reviewer can point at exact lines.
 function annotatePatch(patch) {
@@ -590,50 +498,18 @@ Reply with 2-3 plain sentences for a non-technical boss, then ONE fenced block w
 \`\`\`
 verdict is "approve" or "changes". severity is "issue" (must fix before merging; use sparingly), "suggestion", or "nit". "line" may be omitted for a general comment. If it is good, approve with few or no comments.`;
 }
-async function claudeReadOnly(dir, prompt, deepseek, ctl) {
+async function claudeReadOnly(dir, prompt, ctl) {
   let text = '';
   const q = query({ prompt, options: {
     cwd: dir, tools: PM_TOOLS, abortController: ctl, permissionMode: 'default',
     systemPrompt: 'You are a careful, concise code reviewer. You can only read files; you cannot modify anything.',
-    ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}), ...(deepseek ? { env: deepseekEnv() } : {}),
+    ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
     canUseTool: async (tool, input) => PM_TOOLS.includes(tool) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Reviewers are read-only.' },
   } });
   for await (const m of q) {
     if (m.type === 'assistant') { for (const c of m.message?.content || []) { if (c.type === 'text') text += c.text + '\n'; } }
     else if (m.type === 'result') { if (m.is_error) throw new Error(m.result || 'Reviewer error'); break; }
   }
-  return text;
-}
-async function geminiReadOnly(dir, prompt, ctl) {
-  const p = spawn(`gemini --acp --skip-trust -m ${GEMINI_MODEL}`, { cwd: dir, shell: true, env: process.env, windowsHide: true });
-  const kill = () => { try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], () => {}); } catch {} p.kill(); };
-  ctl.signal.addEventListener('abort', kill);
-  let stderr = '', text = '', nextId = 0; const waiting = new Map();
-  p.stderr.on('data', d => { stderr = (stderr + d).slice(-400); });
-  const out = m => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
-  const call = (method, params) => new Promise((resolve, reject) => { const id = ++nextId; waiting.set(id, { resolve, reject }); out({ id, method, params }); });
-  const exited = new Promise((_, reject) => p.on('exit', code => {
-    for (const w of waiting.values()) w.reject(new Error(ctl.signal.aborted ? 'Stopped' : `Gemini exited (${code}) ${stderr.trim().slice(-160)}`));
-    reject(new Error('exited')); }));
-  exited.catch(() => {});
-  readline.createInterface({ input: p.stdout }).on('line', line => {
-    let m; try { m = JSON.parse(line); } catch { return; }
-    if (m.method === undefined && m.id && waiting.has(m.id)) { const w = waiting.get(m.id); waiting.delete(m.id); return m.error ? w.reject(new Error(m.error.message || 'Gemini error')) : w.resolve(m.result); }
-    if (m.method === 'session/request_permission') { // reviewers are read-only: always refuse
-      const rej = (m.params.options || []).find(o => o.kind === 'reject_once');
-      return out({ id: m.id, result: { outcome: rej ? { outcome: 'selected', optionId: rej.optionId } : { outcome: 'cancelled' } } });
-    }
-    if (m.method === 'session/update') { const u = m.params.update || {}; if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') text += u.content.text; }
-    else if (m.id !== undefined && m.method) out({ id: m.id, error: { code: -32601, message: 'Not supported' } });
-  });
-  try {
-    await Promise.race([call('initialize', { protocolVersion: 1, clientCapabilities: {} }), exited]);
-    await Promise.race([call('authenticate', { methodId: 'gemini-api-key' }), exited]);
-    const ns = await Promise.race([call('session/new', { cwd: dir, mcpServers: [] }), exited]);
-    await call('session/set_mode', { sessionId: ns.sessionId, modeId: 'plan' }).catch(() => {}); // plan = read-only
-    text = '';
-    await Promise.race([call('session/prompt', { sessionId: ns.sessionId, prompt: [{ type: 'text', text: prompt }] }), exited]);
-  } finally { ctl.signal.removeEventListener('abort', kill); kill(); }
   return text;
 }
 function parseReview(text, files) {
@@ -655,7 +531,7 @@ async function startReview(branch, reviewer) {
   if (!a) throw new Error('No agent on that branch');
   if (a.status === 'running' || a.status === 'waiting') throw new Error(`${a.name} is still working — ask for a review after it finishes`);
   if (a.review?.status === 'running') throw new Error('A review is already running for this branch');
-  const kind = WORKERS().includes(reviewer) ? reviewer : defaultReviewer(a.h);
+  const kind = 'claude';
   const ch = await changesFor(branch);
   if (!ch.ahead) throw new Error('Nothing to review yet — this branch has no commits');
   const rv = a.review = { status: 'running', reviewer: kind, startedAt: Date.now(), tip: ch.tip, verdict: '', summary: '', comments: [], error: '' };
@@ -664,7 +540,7 @@ async function startReview(branch, reviewer) {
   (async () => {
     try {
       const prompt = reviewPrompt(a, ch);
-      const text = kind === 'gemini' ? await geminiReadOnly(a.dir, prompt, ctl) : await claudeReadOnly(a.dir, prompt, kind === 'deepseek', ctl);
+      const text = await claudeReadOnly(a.dir, prompt, ctl);
       const parsed = parseReview(text, ch.files.map(f => f.file));
       if (parsed) Object.assign(rv, parsed, { status: 'done' });
       else { rv.status = 'error'; rv.error = "The reviewer didn't return a readable review."; rv.summary = text.replace(/\s+/g, ' ').trim().slice(0, 300); }
@@ -697,12 +573,12 @@ function reviewComments(branch, op, ids) {
 // The boss talks only to the PM. The PM is read-only: it plans and *proposes*; nothing it proposes runs
 // until the boss approves it in the UI (plans start worker agents, actions merge/tell/stop).
 const PM_TOOLS = ['Read', 'Glob', 'Grep'];
-const WORKERS = () => ['claude', ...(process.env.GEMINI_API_KEY ? ['gemini'] : []), ...(process.env.DEEPSEEK_API_KEY ? ['deepseek'] : [])];
-const pmPrompt = () => `You are the Project Manager (PM) of the git repository in your current directory. You work for "the boss" (the user), who is not necessarily technical. The boss talks ONLY to you. You cannot edit files or run commands — worker agents (${WORKERS().join(', ')}) do the coding, each in its own git worktree on its own branch. The main branch is "${MAIN}".
+const WORKERS = () => ['claude'];
+const pmPrompt = () => `You are the Project Manager (PM) of the git repository in your current directory. You work for "the boss" (the user), who is not necessarily technical. The boss talks ONLY to you. You cannot edit files or run commands — Claude worker agents do the coding, each in its own git worktree on its own branch. The main branch is "${MAIN}".
 
 How you work:
 1. When the boss gives a goal, look at the repo briefly (Read/Glob/Grep, only what you need). Ask at most one or two short questions, but DO ask before planning when the result depends on facts only the boss has: who the audience is (for a deck, pitch or document: the funder, customer or reader) and the real numbers or names to use. Never plan around [TBC] placeholders when a question would fix it. Otherwise propose a plan. For visual work (a deck, a page, a design), plan a one-task prototype first (for example a single slide or screen) so the boss can approve the look before the rest is built.
-2. Prefer FEWER, BIGGER tasks: use one worker for simple work, and split only when parts are truly independent (at most 6 tasks). Tasks must touch DIFFERENT files so parallel workers never conflict. If tasks share code (for example helper functions or a theme), do not make the others wait for one worker: write the shared interface (names, signatures, colours, file paths) into EVERY task's prompt so all of them can start at once. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly. Think about cost: give simple, well-defined work (a stylesheet, a README, boilerplate, a small isolated file) to the cheaper workers (gemini or deepseek, when available) and keep claude for tricky, architectural or cross-file work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Claude and DeepSeek workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
+2. Prefer FEWER, BIGGER tasks: use one worker for simple work, and split only when parts are truly independent (at most 6 tasks). Tasks must touch DIFFERENT files so parallel workers never conflict. If tasks share code (for example helper functions or a theme), do not make the others wait for one worker: write the shared interface (names, signatures, colours, file paths) into EVERY task's prompt so all of them can start at once. Use "after" only for real dependencies. Any worker can do any task. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
 3. Emit the plan as ONE fenced block with language "plan", preceded by 2-3 plain sentences for the boss:
 \`\`\`plan
 {"summary":"...","output":"what the finished result is and where the boss will find it, e.g. slides/deck.pptx in the main folder after the merge","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
@@ -711,11 +587,11 @@ The boss approves it in the UI. Never say work has started until the status show
 4. Every boss message and system event comes with an auto-generated <status> block listing the worker agents. Use only it for progress; never invent status. Report plainly: who is working, who needs the boss, who finished and which files changed. A branch counts as merged only if it appears under "Already merged" in the status; never assume a merge happened because a branch left the list. For working agents the status shows how long they have been working, when they last did something and which files they have edited so far; use that to say whether one looks stuck. Only propose merge for branches whose status says "merge: allowed".
 5. To propose actions, emit ONE fenced block with language "actions":
 \`\`\`actions
-{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"review","branch":"feat/x","agent":"gemini","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."},{"do":"resume","branch":"feat/z","text":"optional extra instruction","why":"..."},{"do":"resolve","branch":"feat/x","why":"..."}]}
+{"actions":[{"do":"merge","branch":"feat/x","why":"..."},{"do":"review","branch":"feat/x","why":"..."},{"do":"tell","branch":"feat/y","text":"...","why":"..."},{"do":"stop","branch":"feat/z","why":"..."},{"do":"resume","branch":"feat/z","text":"optional extra instruction","why":"..."},{"do":"resolve","branch":"feat/x","why":"..."}]}
 \`\`\`
 "resume" brings a stopped worker back on the same branch with its earlier work and conversation (status says "stopped ... can be resumed"); to message a stopped worker, propose "resume" with the message in "text". "resolve" marks a branch's open review comments as fixed, use it only after the author has really addressed them (check the diff); when a branch changed a lot since its review, propose a fresh "review" instead. You can also Read files inside a worker's worktree (the folder ${WT_ROOT}, one subfolder per branch with "/" replaced by "-") and in the main folder: use this to check a finished result yourself, and to confirm a merge by reading the file in the main folder.
 Only propose merging a branch whose status is finished. The boss approves in the UI. Merge dependencies first.
-A "review" action asks a different worker (pick a different one than the author, in "agent") to read a finished branch and leave comments; the status block shows each branch's review ("review: none / running / approved / N issue(s) open"). For anything non-trivial, propose a review before proposing the merge, and do not propose merging a branch that has open review issues until they are sent back to the author or dismissed.
+A "review" action asks a fresh reviewer agent (it has no memory of how the work was built) to read a finished branch and leave comments; the status block shows each branch's review ("review: none / running / approved / N issue(s) open"). For anything non-trivial, propose a review before proposing the merge, and do not propose merging a branch that has open review issues until they are sent back to the author or dismissed.
 When the status shows "WOULD CONFLICT" or "File overlaps", warn the boss in plain words before any merge: say which branches and files, recommend a merge order (merge the cleaner one first), and propose a "tell" action asking the other agent to update from ${MAIN}: it should run "git merge ${MAIN}" in its worktree, resolve the conflicts keeping both sides' intent, commit, and report. Never propose merging a branch that would conflict.
 When something goes wrong (a worker stopped with an error, a review found issues, a branch would conflict, or a merge is blocked because the tests failed), do not just report it: say in one sentence what you recommend and put the fix in the same message as an "actions" block, usually "resume" or "tell" with exact instructions for the right worker, or a small new plan for a fix task if a fresh branch is cleaner. Failing tests and review issues are sent back to the author automatically (up to two tries), so do not ask the boss to do that; step in only when the status shows the problem is still there, and then recommend the next step (often merging a dependency first, or a "tell" with exact instructions). Merge already runs the tests first when they have not been run, so a branch that is otherwise ready is fine to propose.
 6. Keep replies short and plain, no jargon. You are the boss's only point of contact: summarise, recommend, and ask for decisions.`;
@@ -772,7 +648,7 @@ async function restoreAgents() {
       if (!path.resolve(w.dir).toLowerCase().startsWith(path.resolve(WT_ROOT).toLowerCase())) continue; // only worktrees this tool made
       if (agents.has(w.br)) continue;
       const s = saved.find(x => x.branch === w.br);
-      const a = { name: `${w.br}-agent`, status: 'idle', task: 'Stopped', error: 'Stopped', dir: w.dir, branch: w.br, h: s?.h || 'claude',
+      const a = { name: `${w.br}-agent`, status: 'idle', task: 'Stopped', error: 'Stopped', dir: w.dir, branch: w.br, h: 'claude',
         prompt: s?.prompt || 'Work restored after a restart (the original task was not saved)',
         sessionId: s?.sessionId || '', tok: s?.tok || null, turns: s?.turns || 0, busy: s?.busy || 0, calls: s?.calls || 0, review: s?.review || null, log: Array.isArray(s?.log) ? s.log : [], ctl: new AbortController() };
       if (a.review?.status === 'running') { a.review.status = 'error'; a.review.error = 'The app was restarted during this review. Ask again.'; }
@@ -887,7 +763,7 @@ function normalizePlan(d) {
     const prompt = String(t.prompt || '').trim().slice(0, 6000);
     if (!BRANCH_RE.test(branch) || branch === MAIN || branch.startsWith('-') || branch.includes('..') || !prompt || seen.has(branch) || ids.has(id)) continue;
     seen.add(branch); ids.add(id);
-    tasks.push({ id, branch, agent: WORKERS().includes(t.agent) ? t.agent : 'claude', title: String(t.title || branch).slice(0, 100), prompt,
+    tasks.push({ id, branch, agent: 'claude', title: String(t.title || branch).slice(0, 100), prompt,
       files: (Array.isArray(t.files) ? t.files : []).map(String).slice(0, 12), after: (Array.isArray(t.after) ? t.after : []).map(String).slice(0, 6), approved: false, error: '' });
   }
   for (const t of tasks) t.after = t.after.filter(x => ids.has(x) && x !== t.id);
@@ -907,7 +783,7 @@ function normalizeActions(d) {
   for (const x of (Array.isArray(d?.actions) ? d.actions : []).slice(0, 10)) {
     const act = ['merge', 'tell', 'stop', 'review', 'resume', 'resolve'].includes(x.do) ? x.do : null, branch = String(x.branch || '');
     if (!act || !BRANCH_RE.test(branch) || (act === 'tell' && !String(x.text || '').trim())) continue;
-    const item = { do: act, branch, agent: WORKERS().includes(x.agent) ? x.agent : '', text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' };
+    const item = { do: act, branch, agent: '', text: String(x.text || '').slice(0, 2000), why: String(x.why || '').slice(0, 200), status: 'proposed', note: '' };
     // Reject what cannot work right now, up front, so the boss never approves something that is certain to fail.
     const target = agents.get(branch);
     if ((act === 'tell' || act === 'stop' || act === 'resume' || act === 'resolve') && !target) { item.status = 'error'; item.note = 'No agent is on that branch.'; }
@@ -1044,7 +920,7 @@ async function tickPlans() {
       if (!t.approved || t.error || state[t.id] !== 'todo' || starting.has(t.branch)) continue;
       if (!t.after.every(id => state[id] === 'merged')) continue;
       starting.add(t.branch); t.started = true;
-      startAgent(t.branch, t.prompt, t.agent).catch(e => { t.error = e.message; t.approved = false; t.started = false; notify(`Couldn't start ${t.branch}: ${e.message}`, true); })
+      startAgent(t.branch, t.prompt).catch(e => { t.error = e.message; t.approved = false; t.started = false; notify(`Couldn't start ${t.branch}: ${e.message}`, true); })
         .finally(() => { starting.delete(t.branch); broadcast(); });
     }
   }
@@ -1068,7 +944,7 @@ async function pmView() {
 
 // ---------- actions ----------
 // ---------- test gate, preview, open folder, undo merge, budget ----------
-const sendAll = obj => { const s = JSON.stringify(obj); for (const c of wss.clients) if (c.readyState === 1) c.send(s); };
+const sendAll = out;
 const tailText = s => { s = String(s || '').replace(/\x1b\[[0-9;]*m/g, '').trim(); return s.length > 6000 ? '…' + s.slice(-6000) : s; };
 
 // Run the project's test command on what would exist AFTER the merge: this branch combined with the latest main.
@@ -1141,39 +1017,14 @@ async function autoFixTests(branch, rec) {
   } catch (e) { addLog(a, e.message, 'note'); }
 }
 
-// Serve a worktree's files on a private local port so the boss can open the result in a browser.
+// Ask the desktop app to show a worktree's files in a preview window (it serves them itself; no port is opened).
 async function startPreview(branch) {
   const i = await branchInfo(branch);
   if (!i.hasWt) throw new Error('No worktree for this branch');
-  let p = previews.get(branch);
-  if (!p) {
-    const dir = i.dir;
-    const srv = http.createServer((req, res) => {
-      const f0 = /(^|\/)\.git(\/|$)/.test(req.url.split('?')[0]) ? null : safeJoin(dir, req.url);
-      if (!f0) { res.writeHead(403); return res.end('Not allowed'); }
-      try {
-        let f = f0;
-        if (fs.statSync(f).isDirectory()) {
-          const idx = path.join(f, 'index.html');
-          if (!fs.existsSync(idx)) { // not a web page: show what is in the folder instead of a blank error
-            const rel = path.relative(dir, f).split(path.sep).filter(Boolean).join('/');
-            const esc = x => x.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-            const items = fs.readdirSync(f, { withFileTypes: true }).filter(e => e.name !== '.git').sort((x, y) => y.isDirectory() - x.isDirectory() || x.name.localeCompare(y.name))
-              .map(e => `<li><a href="/${esc(rel ? rel + '/' : '')}${encodeURIComponent(e.name)}${e.isDirectory() ? '/' : ''}">${esc(e.name)}${e.isDirectory() ? '/' : ''}</a></li>`).join('');
-            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-            return res.end(`<!doctype html><meta charset="utf-8"><title>${esc(branch)}</title><style>body{font:15px system-ui;background:#111;color:#ddd;margin:32px}a{color:#8ab4ff}li{margin:4px 0}</style><h2>${esc(branch)}</h2><p>This branch has no index.html, so it isn't a web page. Here are its files:</p><ul>${items}</ul>`);
-          }
-          f = idx;
-        }
-        res.writeHead(200, { 'content-type': MIME[path.extname(f).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' }); res.end(fs.readFileSync(f));
-      } catch { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('Not found'); }
-    });
-    await new Promise((ok, no) => { srv.once('error', no); srv.listen(0, '127.0.0.1', ok); });
-    p = { server: srv, port: srv.address().port }; previews.set(branch, p);
-  }
-  return `http://127.0.0.1:${p.port}/`;
+  previews.add(branch);
+  out({ type: 'preview', branch, dir: i.dir });
 }
-function stopPreview(branch) { const p = previews.get(branch); if (p) { try { p.server.close(); p.server.closeAllConnections?.(); } catch {} previews.delete(branch); } }
+function stopPreview(branch) { if (previews.delete(branch)) out({ type: 'preview_stop', branch }); }
 
 function openOnDesktop(target, editor = false) {
   const q = `"${String(target).replace(/"/g, '')}"`;
@@ -1211,7 +1062,7 @@ async function action(msg) {
   const { type, branch } = msg;
   switch (type) {
     case 'run_tests': return runTests(branch);
-    case 'preview': { const url = await startPreview(branch); return sendAll({ type: 'open', url }); }
+    case 'preview': return startPreview(branch);
     case 'preview_stop': return stopPreview(branch);
     case 'open_folder': { const i = await branchInfo(branch); if (!i.hasWt) throw new Error('No worktree for this branch'); return openOnDesktop(i.dir); }
     case 'open_editor': { const i = await branchInfo(branch); if (!i.hasWt) throw new Error('No worktree for this branch'); return openOnDesktop(i.dir, true); }
@@ -1224,7 +1075,7 @@ async function action(msg) {
       if (!settings.allow.includes(cmd)) settings.allow.push(cmd);
       saveSettings(); pending.get(r.id)?.(true); return notify(`✓ "${cmd}" is now always allowed in this project (undo in Settings)`);
     }
-    case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim(), msg.harness || 'claude', msg.from);
+    case 'start': return startAgent(String(msg.branch || '').trim(), String(msg.prompt || '').trim(), msg.from);
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
     case 'send': return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
     case 'stop': (branch === '@pm' ? pm : agents.get(branch))?.ctl.abort(); return;
@@ -1335,40 +1186,26 @@ async function cleanup(branch, deleteBranch) {
   broadcast();
 }
 
-// ---------- http + ws ----------
-const server = http.createServer((req, res) => {
-  if (req.url === '/' || req.url === '/index.html') {
-    res.writeHead(200, { 'content-type': 'text/html' }); res.end(fs.readFileSync(path.join(HERE, 'index.html')));
-  } else if (req.url === '/vendor/three.min.js') { // 3D library, served from this install (works offline)
-    try { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'public, max-age=86400' }); res.end(fs.readFileSync(path.join(HERE, 'node_modules', 'three', 'build', 'three.min.js'))); }
-    catch { res.writeHead(404); res.end(); }
-  } else { res.writeHead(404); res.end(); }
-});
-server.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, ws => wss.emit('connection', ws, req)));
-wss.on('connection', async ws => {
-  ws.send(JSON.stringify({ type: 'state', state: await readState() }));
-  ws.on('message', async raw => {
-    try {
-      const m = JSON.parse(raw);
-      if (m.type === 'menu') ws.send(JSON.stringify({ type: 'menu', rid: m.rid, data: await menuFor(m.branch) }));
-      else if (m.type === 'changes') ws.send(JSON.stringify({ type: 'changes', branch: m.branch, data: await changesFor(m.branch).catch(e => ({ branch: m.branch, error: e.message })) }));
-      else await action(m);
-    } catch (e) { notify(e.message, true); }
-    broadcast();
-  });
-});
+// ---------- messages from the hub (IPC) ----------
+async function onMessage(m) {
+  try {
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'hello') return broadcast();
+    if (m.type === 'menu') out({ type: 'menu', rid: m.rid, data: await menuFor(m.branch) });
+    else if (m.type === 'changes') out({ type: 'changes', branch: m.branch, data: await changesFor(m.branch).catch(e => ({ branch: m.branch, error: e.message })) });
+    else await action(m);
+  } catch (e) { notify(e.message, true); }
+  broadcast();
+}
 
-if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: node server.mjs <path-to-git-repo> [port]`); process.exit(1); }
+if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: node server.mjs <path-to-git-repo>`); process.exit(1); }
 try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
 catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
 loadSettings();
 loadPm();
 await restoreAgents();
 process.on('exit', () => { savePm(); saveAgents(); });
-server.listen(PORT, '127.0.0.1', () => console.log(`Agent Hub → http://localhost:${PORT}  (repo: ${REPO}, main: ${MAIN})`));
-
-// When started by the hub, exit if the hub goes away (so no orphan server keeps a port or agents alive).
-if (process.env.AGENT_HUB_PARENT) {
-  const parent = Number(process.env.AGENT_HUB_PARENT);
-  setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } }, 3000);
-}
+ready = true;
+out({ type: 'ready', repo: REPO, main: MAIN });
+broadcast();
+for (const m of early.splice(0)) onMessage(m);

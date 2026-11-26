@@ -397,9 +397,6 @@
   <form method="dialog" id="form">
     <b style="font:600 17px var(--serif)">New agent</b>
     <div class="hint" id="fFrom" hidden></div>
-    <label>Agent</label>
-    <select id="fHarness">
-      <option value="claude">Claude Code</option><option value="gemini">Gemini CLI</option><option value="deepseek">DeepSeek (via Claude Code engine)</option></select>
     <label>Branch name (its own worktree)</label>
     <input id="fBranch" placeholder="feat/login" required pattern="[A-Za-z0-9._/-]+">
     <label>Task</label>
@@ -434,12 +431,12 @@ const THEMES={
   dark:{lanes:['#8b9097','#60a5fa','#f472b6','#4ade80','#fbbf24','#c084fc','#fb923c'],INK:'#e8e9eb',DIM:'#8b9097',PAPER:'#0e0f11',CARD:'#16181b',RING:'#2f343b',pm:'#6b7280',
     stat:{running:'#60a5fa',waiting:'#f59e0b',done:'#4ade80',idle:'#6b7280'},label:{running:'#60a5fa',waiting:'#fbbf24',done:'#4ade80',idle:'#8b9097'}}};
 let LANE_COLOR,INK,DIM,PAPER,CARD,RING,STAT_COL,STAT_LABEL;
-const HARNESS={claude:{c:'#d97757',l:'C'},gemini:{c:'#4285f4',l:'G'},deepseek:{c:'#0d9488',l:'D'},pm:{c:'#a21caf',l:'PM'}};
+const HARNESS={claude:{c:'#d97757',l:'C'},pm:{c:'#a21caf',l:'PM'}};
 function setThemeVars(t){const T=THEMES[t==='dark'?'dark':'light'];LANE_COLOR=T.lanes;INK=T.INK;DIM=T.DIM;PAPER=T.PAPER;CARD=T.CARD;RING=T.RING;STAT_COL=T.stat;STAT_LABEL=T.label;HARNESS.pm.c=T.pm}
 setThemeVars(document.documentElement.getAttribute('data-theme'));
 const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
 const STAT_TXT_SHORT={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
-let S=null, ws;            // S = the state of the CURRENT project (everything below works on S)
+let S=null;                // S = the state of the CURRENT project (everything below works on S)
 let PROJ={}, CUR=null;     // all projects (id -> {id,name,path,status,error,state}) and the one being viewed
 const OPENED={};           // projects where the PM chat has already been opened once
 let PANEL=null, TAB='chat', FORCE_BOTTOM=false;
@@ -455,21 +452,23 @@ const el=(t,a={},p)=>{const e=document.createElementNS(NS,t);for(const k in a)e.
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const toast=(m,err)=>{const d=document.createElement('div');d.className='toast'+(err?' err':'');d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),err?6000:3500)};
 // Every message belongs to the project being viewed, except hub_* messages (add/remove project).
-const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(String(o.type).startsWith('hub_')?o:{...o,project:CUR}));
-const sendTo=(pid,o)=>ws&&ws.readyState===1&&ws.send(JSON.stringify({...o,project:pid})); // act in a project that isn't the open one
+// The desktop app gives this page one private bridge (window.hub, from preload.cjs). There is no network connection.
+const send=o=>window.hub?.send(String(o.type).startsWith('hub_')?o:{...o,project:CUR});
+const sendTo=(pid,o)=>window.hub?.send({...o,project:pid}); // act in a project that isn't the open one
 const X=l=>36+l*34, ROW=40, TOP=24;
 
 function connect(){
-  ws=new WebSocket(`ws://${location.host}`);
-  ws.onopen=()=>{$('#conn').textContent='● live';$('#conn').className='conn on'};
-  ws.onclose=()=>{$('#conn').textContent='● disconnected';$('#conn').className='conn off';setTimeout(connect,1500)};
-  ws.onmessage=e=>{const m=JSON.parse(e.data);
-    if(m.type==='projects'){applyProjects(m.list);return}
+  const live=on=>{$('#conn').textContent=on?'● live':'● reconnecting…';$('#conn').className='conn '+(on?'on':'off')};
+  if(!window.hub){$('#conn').textContent='● open Agent Hub from the desktop app';$('#conn').className='conn off';return}
+  window.hub.onMessage(m=>{
+    if(!m||typeof m!=='object')return;
+    if(m.type==='hub_down'){live(false);return}
+    if(m.type==='hub_restarted'){window.hub.send({type:'hub_hello'});return}
+    if(m.type==='projects'){live(true);applyProjects(m.list);return}
     if(m.type==='hub_added'){closeProjDlg();selectProject(m.id);return}
     if(m.type==='hub_error'){if(m.setup){showSetup(m.setup);return}const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
     const mine=!m.project||m.project===CUR;
     if(m.type==='hub_check'){SETUP=m.items;if($('#setDlg').open&&S){$('#setBody').innerHTML=setHtml();wireSettings()}return}
-    if(m.type==='open'){toast('Opened the preview');try{window.open(m.url,'_blank')}catch{}return}
     if(m.type==='state'){const p=PROJ[m.project];if(p){notifyDiff(m.project,p.state,m.state);p.state=m.state}
       if(!mine){renderTop();if(GLOBAL.includes(VIEW))render();return}
       S=m.state;
@@ -477,7 +476,8 @@ function connect(){
       render();if(PANEL&&TAB==='changes')askChangesSoon()}
     else if(m.type==='menu'){if(mine&&m.rid===MENU_RID)showBranchMenu(m.data)}
     else if(m.type==='changes'){if(!mine)return;CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
-    else if(m.type==='toast')toast((!mine&&PROJ[m.project]?`[${PROJ[m.project].name}] `:'')+m.msg,m.error)};
+    else if(m.type==='toast')toast((!mine&&PROJ[m.project]?`[${PROJ[m.project].name}] `:'')+m.msg,m.error)});
+  window.hub.send({type:'hub_hello'}); // ask for the project list and every project's current state
 }
 
 // ---------- projects: list, switcher, overview ----------
@@ -1194,7 +1194,7 @@ const BOARD_COL={todo:'planned',running:'working',waiting:'needs',done:'needs',s
 function renderBoardClassic(){
   const v=$('#bClassic'),tasks=boardTasks();
   const cols={planned:[],working:[],needs:[],merged:[]};tasks.forEach(k=>cols[BOARD_COL[k.state]||'planned'].push(k));
-  const card=k=>{const H=HARNESS[k.agent]||{c:'#888',l:'?'},a=S.worktrees.find(w=>w.br===k.branch)?.agent;let body='';
+  const card=k=>{const H=HARNESS[k.agent]||HARNESS.claude,a=S.worktrees.find(w=>w.br===k.branch)?.agent;let body='';
     if(k.state==='todo'){const t=k.t;
       body=t.error?`<div class="cs" style="color:var(--danger)">${esc(t.error)}</div>`:t.approved?`<div class="cs">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</div>`
         :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):t.after.length?'<b style="color:var(--done)">Unblocked — ready now</b>':'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
@@ -1272,7 +1272,7 @@ const PM_STUB={h:'pm',status:'done',task:'Ready',log:[],prompt:'',req:null};
 const agentOf=b=>b===PM?(S?.pm||PM_STUB):S?.worktrees.find(w=>w.br===b)?.agent;
 const PM_INTRO='Your project manager. Tell it what you want built. It plans the work, runs the team, and reports back — you approve each step with a click.';
 const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:'Finished — ready to merge',merged:'Merged',stopped:'Stopped',removed:'Removed'};
-const agentLabel=h=>({claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'}[h]||h);
+const agentLabel=h=>({claude:'Claude'}[h]||h);
 // Helpers (subagents): small agents an agent starts for part of its task.
 const subCount=(a,st)=>(a?.subs||[]).filter(s=>s.status===st).length;
 // " · 4m · 3 files edited" so a slow agent can be told apart from a stuck one. Returns HTML; a ticker keeps the time fresh.
@@ -1298,7 +1298,7 @@ function planHtml(e,bi,b){
   if(b.dismissed)return '<div class="note">Plan dismissed</div>';
   const anyTodo=b.tasks.some(t=>t.state==='todo'&&!t.approved);
   return `<div class="plan"><div class="pth"><b>Proposed plan</b></div>${b.summary?`<div class="pm">${esc(b.summary)}</div>`:''}${b.output?`<div class="pm"><b>You'll get:</b> ${esc(b.output)}</div>`:''}${(b.warnings||[]).map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`+
-    b.tasks.map(t=>{const H=HARNESS[t.agent]||{c:'#444',l:'?'};
+    b.tasks.map(t=>{const H=HARNESS[t.agent]||HARNESS.claude;
       let act='';
       if(t.error)act=`<div class="warn">${esc(t.error)}</div>`;
       else if(t.state==='todo'&&!t.approved)act=`<button class="ok" data-plan="task" data-e="${e.id}" data-b="${bi}" data-t="${esc(t.id)}">${t.blocked?'Approve — starts when ready':'Start'}</button>`;
@@ -1354,12 +1354,12 @@ function diffHtml(sec,file,cmts=[]){if(!sec)return '<div class="note">No diff av
   return `<div class="diff">${out.join('')||'<div class="note">Binary or empty change</div>'}</div>`}
 
 // "Second opinion": another agent reviews the changes (read-only) and leaves comments.
-let RV_PICK=null;
+
 function reviewHtml(a,d){
-  const W=S.workers||[],rv=a.review,defaultRv=W.find(k=>k!==a.h)||W[0],pick=W.includes(RV_PICK)?RV_PICK:defaultRv;
-  const sel=`<select id="rvSel" class="rsel" title="Who should review it">${W.map(k=>`<option value="${k}" ${k===pick?'selected':''}>${esc(agentLabel(k))}</option>`).join('')}</select>`;
+  const W=S.workers||[],rv=a.review,defaultRv=W.find(k=>k!==a.h)||W[0];
+  const sel='';
   const busy=a.status==='running'||a.status==='waiting';
-  if(!rv)return `<div class="rv"><div class="pth"><b>Second opinion</b></div><div class="pm">Ask another agent to read these changes and leave comments before you merge. It can only read, never change anything.</div><div class="req">${sel}<button class="ok" data-rv="ask" ${busy?'disabled title="Wait until the agent finishes"':''}>Ask for review</button></div></div>`;
+  if(!rv)return `<div class="rv"><div class="pth"><b>Second opinion</b></div><div class="pm">Ask a fresh Claude reviewer (it has no memory of how this was built) to read these changes and leave comments before you merge. It can only read, never change anything.</div><div class="req">${sel}<button class="ok" data-rv="ask" ${busy?'disabled title="Wait until the agent finishes"':''}>Ask for review</button></div></div>`;
   if(rv.status==='running')return `<div class="rv"><div class="pth"><b>Second opinion</b><span class="pill p-running">${esc(agentLabel(rv.reviewer))} is reviewing…</span></div><div class="bar-run"><i></i></div></div>`;
   if(rv.status==='error')return `<div class="rv"><div class="pth"><b>Second opinion</b><span class="pill p-stopped">Failed</span></div><div class="pm">${esc(rv.error)}</div><div class="req">${sel}<button data-rv="ask">Try again</button></div></div>`;
   const open=rv.comments.filter(c=>c.status==='open'),issues=open.filter(c=>c.sev==='issue').length,stale=d&&d.tip&&rv.tip&&d.tip!==rv.tip;
@@ -1429,14 +1429,14 @@ function renderPanel(){
   pb.querySelectorAll('[data-tt]').forEach(b=>b.onclick=()=>send({type:b.dataset.tt,branch:PANEL}));
   pb.querySelectorAll('[data-al]').forEach(b=>b.onclick=()=>{const[br,id]=b.dataset.al.split('|');send({type:'allow_cmd',branch:br,id})});
   pb.querySelectorAll('[data-rv]').forEach(b=>b.onclick=()=>{const k=b.dataset.rv;
-    if(k==='ask')send({type:'review',branch:PANEL,reviewer:$('#rvSel')?.value});
+    if(k==='ask')send({type:'review',branch:PANEL});
     else if(k==='send')send({type:'review_send',branch:PANEL});
     else if(k==='fixedall')send({type:'review_fixed',branch:PANEL});
     else if(k==='dismissall')send({type:'review_dismiss',branch:PANEL})});
   pb.querySelectorAll('[data-fix]').forEach(b=>b.onclick=()=>{const files=(CH[PANEL]?.conflicts||[]).join(', ');
     send({type:'send',branch:PANEL,text:`The ${S.main} branch now has changes that conflict with yours in: ${files}. Please run "git merge ${S.main}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary of what you did.`});FORCE_BOTTOM=true;setTab('chat')});
   pb.querySelectorAll('[data-rvc]').forEach(b=>b.onclick=()=>send({type:'review_dismiss',branch:PANEL,ids:+b.dataset.rvc}));
-  const rsel=$('#rvSel');if(rsel)rsel.onchange=()=>{RV_PICK=rsel.value};
+
   pb.querySelectorAll('[data-f]').forEach(r=>r.onclick=()=>{EXP.has(r.dataset.f)?EXP.delete(r.dataset.f):EXP.add(r.dataset.f);renderPanel()});
 
   // merge gate (Changes tab)
@@ -1473,28 +1473,28 @@ function errTitle(a){
   if(k==='auth')return 'Sign-in problem — check the agent\u2019s key or login, then Retry';
   return 'Stopped'+(e?' — '+e.slice(0,60):'')}
 
-// ---------- Usage tab: what each harness (Claude, DeepSeek, Gemini) used ----------
-const HCOL={claude:'#d97757',gemini:'#4285f4',deepseek:'#0d9488',pm:'#a21caf',gone:'#8b9097'},HNAME={claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'};
+// ---------- Usage tab: what the Claude agents used ----------
+const HCOL={claude:'#d97757',pm:'#a21caf',gone:'#8b9097'},HNAME={claude:'Claude'};
 const fmtTok=n=>n<1000?String(Math.round(n)):n<1e6?(n/1e3).toFixed(n<1e4?1:0)+'k':(n/1e6).toFixed(2)+'M';
 const fmtDur=ms=>{const s=Math.round(ms/1000);return s<60?s+'s':s<3600?Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s':Math.floor(s/3600)+'h '+String(Math.floor(s%3600/60)).padStart(2,'0')+'m'};
 const pctOf=(n,t)=>t>0?Math.round(n/t*100):0;
 function tokChart(hist){
   const W=640,H=170,L=46,R=12,T=12,B=26,pts=(hist||[]).filter(p=>p.claude!==undefined);
   if(pts.length<2)return `<div class="usub">The lines appear after a few agent turns have finished.</div>`;
-  const t0=pts[0].t,t1=pts[pts.length-1].t||t0+1,span=Math.max(1,t1-t0),maxV=Math.max(...pts.map(p=>Math.max(p.claude||0,p.deepseek||0,p.gemini||0)),1)*1.1;
+  const t0=pts[0].t,t1=pts[pts.length-1].t||t0+1,span=Math.max(1,t1-t0),maxV=Math.max(...pts.map(p=>p.claude||0),1)*1.1;
   const x=t=>L+(t-t0)/span*(W-L-R),y=v=>T+(1-v/maxV)*(H-T-B);
   const ticks=[0,.5,1].map(f=>{const v=maxV/1.1*f;return `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end" font-size="10" fill="var(--dim)">${fmtTok(v)}</text>`}).join('');
   const fmt=t=>{const d=new Date(t);return span>864e5?d.toLocaleDateString([], {month:'short',day:'numeric'}):d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})};
-  const lines=['claude','deepseek','gemini'].filter(k=>pts.some(p=>p[k]>0)).map(k=>`<path d="${pts.map((p,i)=>`${i?'L':'M'}${x(p.t).toFixed(1)} ${y(p[k]||0).toFixed(1)}`).join(' ')}" fill="none" stroke="${HCOL[k]}" stroke-width="2.2" stroke-linejoin="round"/><circle cx="${x(t1)}" cy="${y(pts[pts.length-1][k]||0)}" r="3.5" fill="${HCOL[k]}"/>`).join('');
+  const lines=['claude'].filter(k=>pts.some(p=>p[k]>0)).map(k=>`<path d="${pts.map((p,i)=>`${i?'L':'M'}${x(p.t).toFixed(1)} ${y(p[k]||0).toFixed(1)}`).join(' ')}" fill="none" stroke="${HCOL[k]}" stroke-width="2.2" stroke-linejoin="round"/><circle cx="${x(t1)}" cy="${y(pts[pts.length-1][k]||0)}" r="3.5" fill="${HCOL[k]}"/>`).join('');
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Tokens over time">${ticks}${lines}
     <text x="${L}" y="${H-6}" font-size="10" fill="var(--dim)">${fmt(t0)}</text><text x="${W-R}" y="${H-6}" text-anchor="end" font-size="10" fill="var(--dim)">${fmt(t1)}</text></svg>`}
 function renderUsage(){
-  const u=S.usage||{items:[],hist:[],gone:{}},now=Date.now(),KEYS=['claude','deepseek','gemini'];
+  const u=S.usage||{items:[],hist:[],gone:{}},now=Date.now(),KEYS=['claude'];
   const H={};KEYS.forEach(k=>H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});
-  for(const i of u.items||[]){const k=i.h==='pm'?'claude':i.h,h=H[k]||(H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});
+  for(const i of u.items||[]){const k='claude',h=H[k]||(H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});
     h.tok+=i.tok;h.cached+=i.cached;h.time+=i.busy+(i.since?Math.max(0,now-i.since):0);h.calls+=i.calls;h.turns+=i.turns;
     if(i.h==='pm')h.pm=i.tok;else h.agents++;if(i.status==='running'||i.status==='waiting')h.working++}
-  for(const [k,g] of Object.entries(u.gone||{})){const h=H[k]||(H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});h.tok+=g.tok;h.time+=g.busy;h.calls+=g.calls;h.turns+=g.turns;h.agents+=g.agents}
+  for(const [,g] of Object.entries(u.gone||{})){const k='claude',h=H[k]||(H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});h.tok+=g.tok;h.time+=g.busy;h.calls+=g.calls;h.turns+=g.turns;h.agents+=g.agents}
   const tot=KEYS.reduce((n,k)=>n+H[k].tok,0),totT=KEYS.reduce((n,k)=>n+H[k].time,0),totC=KEYS.reduce((n,k)=>n+H[k].calls,0);
   const stack=(key,total,fmt)=>total>0?`<div class="stk">${KEYS.filter(k=>H[k][key]>0).map(k=>`<i style="width:${H[k][key]/total*100}%;background:${HCOL[k]}" title="${HNAME[k]} ${fmt(H[k][key])}"></i>`).join('')}</div><div class="lg">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]} ${pctOf(H[k][key],total)}% · ${fmt(H[k][key])}</span>`).join('')}</div>`:'<div class="usub">Nothing yet.</div>';
   const card=k=>{const h=H[k],used=h.tok>0||h.time>0||h.calls>0;
@@ -1509,9 +1509,9 @@ function renderUsage(){
     <div class="ug">
       <div class="uc"><h4>Share of tokens</h4>${stack('tok',tot,fmtTok)}</div>
       <div class="uc"><h4>Share of time worked</h4>${stack('time',totT,fmtDur)}</div>
-      <div class="uc wide"><h4>Tokens over time, by harness</h4>${tokChart(u.hist||[])}<div class="lg" style="margin-top:6px">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]}</span>`).join('')}</div></div>
-      <div class="uc wide"><h4>By agent</h4>${rows.length?`<div style="overflow:auto"><table class="utb"><thead><tr><th>Agent</th><th>Harness</th><th>Status</th><th>Tokens</th><th>Turns</th><th>Actions</th><th>Time</th></tr></thead><tbody>
-        ${rows.map(i=>`<tr><td>${dot(i.h)}<code>${esc(i.name)}</code></td><td>${HNAME[i.h==='pm'?'claude':i.h]}${i.h==='pm'?' (PM)':''}</td><td>${i.status==='running'?'working':i.status==='waiting'?'needs you':i.status==='idle'?'stopped':'done'}</td><td>${i.tok>0?fmtTok(i.tok):'—'}</td><td>${i.turns}</td><td>${i.calls}</td><td>${fmtDur(i.time)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="usub">No agents yet.</div>'}</div>
+      <div class="uc wide"><h4>Tokens over time</h4>${tokChart(u.hist||[])}<div class="lg" style="margin-top:6px">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]}</span>`).join('')}</div></div>
+      <div class="uc wide"><h4>By agent</h4>${rows.length?`<div style="overflow:auto"><table class="utb"><thead><tr><th>Agent</th><th>Role</th><th>Status</th><th>Tokens</th><th>Turns</th><th>Actions</th><th>Time</th></tr></thead><tbody>
+        ${rows.map(i=>`<tr><td>${dot(i.h)}<code>${esc(i.name)}</code></td><td>${i.h==='pm'?'PM':'Worker'}</td><td>${i.status==='running'?'working':i.status==='waiting'?'needs you':i.status==='idle'?'stopped':'done'}</td><td>${i.tok>0?fmtTok(i.tok):'—'}</td><td>${i.turns}</td><td>${i.calls}</td><td>${fmtDur(i.time)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="usub">No agents yet.</div>'}</div>
     </div>`;
 }
 setInterval(()=>{if(VIEW==='usage'&&S&&!$('#vUsage').hidden&&!document.hidden)renderUsage()},5000); // keeps the running agents' time ticking
@@ -1623,10 +1623,10 @@ function legendHtml(){
   return `<div class="lh"><b>Legend</b><button id="lclose" title="Close (Esc)">×</button></div>
     <div class="lsec">Agents — the circles</div>
     ${row(agentIcon('running','C',H.claude.c),'Working','A spinning dashed ring. It is busy and needs nothing from you.')}
-    ${row(agentIcon('waiting','G',H.gemini.c),'Needs you','Amber ring with “!”. It wants permission to do something. Answer in the PM chat.')}
-    ${row(agentIcon('done','D',H.deepseek.c),'Finished','Green ring with a check. Review its changes, then merge.')}
+    ${row(agentIcon('waiting','C',H.claude.c),'Needs you','Amber ring with “!”. It wants permission to do something. Answer in the PM chat.')}
+    ${row(agentIcon('done','C',H.claude.c),'Finished','Green ring with a check. Review its changes, then merge.')}
     ${row(agentIcon('idle','C',H.claude.c),'Stopped','Grey dashed ring. It was stopped or ran into an error.')}
-    <div class="lrow"><span><b style="color:${H.claude.c}">C</b> Claude · <b style="color:${H.gemini.c}">G</b> Gemini · <b style="color:${H.deepseek.c}">D</b> DeepSeek · <b style="color:${H.pm.c}">PM</b> project manager</span></div>
+    <div class="lrow"><span><b style="color:${H.claude.c}">C</b> Claude worker · <b style="color:${H.pm.c}">PM</b> project manager</span></div>
     <div class="lsec">Command screen</div>
     ${row(PM_ICON,'The PM, in the middle','The orange number is how many things wait for your approval. Click it to talk to the PM.')}
     <div class="lrow"><span>Click an agent to open its chat and changes. Right-click it for git actions.</span></div>
@@ -1658,7 +1658,7 @@ applyTheme(document.documentElement.getAttribute('data-theme'),false);
 $('#scrim').onclick=()=>{if(PANEL)closePanel()};
 $('#newBtn').onclick=()=>openNewAgent(null);
 $('#cancel').onclick=()=>$('#dlg').close();
-$('#form').onsubmit=()=>{send({type:'start',harness:$('#fHarness').value,branch:$('#fBranch').value,prompt:$('#fPrompt').value,from:FROM||undefined});FROM=null;$('#fBranch').value='';$('#fPrompt').value=''};
+$('#form').onsubmit=()=>{send({type:'start',branch:$('#fBranch').value,prompt:$('#fPrompt').value,from:FROM||undefined});FROM=null;$('#fBranch').value='';$('#fPrompt').value=''};
 connect();
 </script>
 </body>

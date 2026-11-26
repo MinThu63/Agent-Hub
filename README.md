@@ -10,7 +10,6 @@
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 ![Three.js](https://img.shields.io/badge/Three.js-000000?logo=three.js&logoColor=white)
 ![Claude](https://img.shields.io/badge/Claude_Agent_SDK-D97757)
-![Gemini](https://img.shields.io/badge/Gemini_CLI-4285F4)
 
 <img src="docs/command.png" width="900" alt="Agent Hub command view" />
 
@@ -44,7 +43,7 @@ Several AI agents on one repo means:
 
 | | |
 |---|---|
-| **Parallel agents** | Claude, Gemini, DeepSeek, each isolated on its own branch |
+| **Parallel agents** | Claude agents, each isolated on its own branch and worktree |
 | **PM agent** | Plans the work, briefs workers, proposes merges |
 | **Live git graph** | Commits appear in real time |
 | **Permission gate** | Approve or deny risky tool calls |
@@ -52,28 +51,30 @@ Several AI agents on one repo means:
 | **Merge gate** | Conflicts detected before merging |
 | **Multi-project** | One window, one isolated server per repo |
 | **3D views** | Command, Board, Projects constellation |
-| **Desktop app** | Windows installer; agents persist across restarts |
+| **Desktop app** | Windows installer; agents persist across restarts; no network port is opened |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    UI[UI<br/>Three.js] <-->|WebSocket| H[Hub]
-    H --> S1[Project server A]
-    H --> S2[Project server B]
+    UI[Window<br/>Three.js] <-->|private IPC bridge| E[Electron main]
+    E <-->|IPC| H[Hub]
+    H <-->|IPC| S1[Project server A]
+    H <-->|IPC| S2[Project server B]
     S1 --> C[Claude Agent SDK]
-    S1 --> G[Gemini CLI<br/>via ACP]
     S1 --> W[(Git worktrees<br/>one per agent)]
-    E[Electron shell] --> H
 ```
 
 ## Project Structure
 
 ```
-├── main.mjs      # Electron main process
-├── hub.mjs       # Serves the UI, routes to project servers
+├── main.mjs      # Electron main process: window, app:// and preview:// addresses, hub process
+├── preload.cjs   # The only bridge between the window and the hub
+├── hub.mjs       # Project list; routes messages to project servers
 ├── server.mjs    # Per-project: git state, agents, PM
+├── lib.mjs       # Pure helpers (command rules, previews, window policy), unit tested
 ├── index.html    # Single-page UI (Three.js)
+├── test/         # npm test
 ├── build/        # App icon
 ├── concepts/     # Early UI explorations
 ├── docs/         # Screenshots
@@ -84,9 +85,8 @@ flowchart LR
 
 - **Isolation:** one git worktree and branch per agent
 - **Process isolation:** one server process per project, so agents never mix
-- **Live sync:** git state pushed to the UI over WebSocket
+- **No open ports:** the window, hub and project servers talk over private IPC channels; a strict content policy blocks any network access from the window
 - **Permission gate:** file edits auto-accepted; shell commands wait for approval
-- **Multi-model:** Claude via Agent SDK, Gemini via CLI over ACP
 - **Conflict check:** `git merge-tree` dry run before every merge
 - **Persistence:** PM chat and workers restored after restart
 
@@ -98,12 +98,11 @@ flowchart LR
 git clone https://github.com/MinThu63/Agent-Hub.git
 cd Agent-Hub
 npm install
-npm run app        # desktop app
-npm start          # or web UI at http://localhost:3000
+npm start          # opens the desktop app
+npm test           # unit and no-open-ports tests
 ```
 
 **Windows installer:** `npm run dist`
-**Gemini agents (optional):** install the Gemini CLI and set `GEMINI_API_KEY`
 
 ## Screenshots
 

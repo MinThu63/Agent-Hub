@@ -1,24 +1,25 @@
-// Agent Hub: ONE page, MANY projects.
+// Agent Hub: ONE window, MANY projects.
 // Each project runs in its own server.mjs process (so agents, PMs and worktrees can never mix across
-// projects). The hub serves the page, keeps the project list, and routes every message to the right project.
-// Usage: node hub.mjs [path-to-project ...] [port]      (port defaults to 3000)
-import http from 'node:http';
+// projects). The hub keeps the project list and routes every message to the right project.
+// It opens NO network port: the desktop app starts it with a private IPC channel, and it talks to each
+// project server over that server's own IPC channel. Started by main.mjs only.
 import fs from 'node:fs';
 import path from 'node:path';
-import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import WebSocket, { WebSocketServer } from 'ws';
+
+if (typeof process.send !== 'function') { console.error('Agent Hub runs inside the desktop app. Start it with: npm start'); process.exit(1); }
+// The app may send messages before the saved projects are loaded; hold them until then.
+let hubReady = false; const early = [];
+process.on('message', m => { if (hubReady) onAppMessage(m); else early.push(m); });
+process.on('disconnect', () => process.exit(0)); // the app closed: stop every project (see shutdown)
 
 const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, 'server.mjs');
-const args = process.argv.slice(2);
-const portArg = args.find(a => /^\d{2,5}$/.test(a));
-const PORT = Number(portArg || process.env.PORT || 3000);
-const repoArgs = args.filter(a => a !== portArg);
+const repoArgs = process.argv.slice(2);
 const STORE_DIR = process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub');
 // one-time migration of data from the old folder name
 try { const old = path.join(HERE, '.agent-graph'); if (!process.env.AGENT_HUB_DATA && fs.existsSync(old) && !fs.existsSync(STORE_DIR)) fs.renameSync(old, STORE_DIR); } catch {}
@@ -88,59 +89,48 @@ async function resolveRepo(input, setup = false) {
 }
 
 // ---------- project registry ----------
-const projects = new Map(); // id -> { id, name, path, status, error, port, proc, ws, state, restarts }
+const projects = new Map(); // id -> { id, name, path, status, error, proc, state, restarts }
 const idOf = p => 'p' + crypto.createHash('sha1').update(p.toLowerCase()).digest('hex').slice(0, 6);
 const summary = p => ({ id: p.id, name: p.name, path: p.path, status: p.status, error: p.error });
 const save = () => { fs.mkdirSync(STORE_DIR, { recursive: true });
   fs.writeFileSync(STORE, JSON.stringify([...projects.values()].map(p => ({ path: p.path, name: p.name })), null, 1)); };
 
-const clients = new Set();
-const sendTo = (ws, m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
-const broadcast = m => { const s = JSON.stringify(m); for (const c of clients) if (c.readyState === 1) c.send(s); };
+// Everything goes to the desktop app, which hands it to its window.
+const broadcast = m => { try { if (process.connected) process.send(m); } catch {} };
 const broadcastProjects = () => broadcast({ type: 'projects', list: [...projects.values()].map(summary) });
 
-const freePort = () => new Promise((res, rej) => {
-  const s = net.createServer(); s.on('error', rej);
-  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
-});
 function killTree(proc) {
   if (!proc || proc.exitCode !== null) return;
   if (process.platform === 'win32') execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], () => {});
   else proc.kill();
 }
 
-function onChild(pr, raw) {
-  let m; try { m = JSON.parse(raw); } catch { return; }
+function onChild(pr, m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; pr.restarts = 0; broadcastProjects(); return; }
   if (m.type === 'state') pr.state = m.state;
   broadcast({ ...m, project: pr.id });
 }
-function tryConnect(pr) {
-  return new Promise(res => {
-    const ws = new WebSocket(`ws://127.0.0.1:${pr.port}`); let opened = false;
-    ws.on('open', () => { opened = true; pr.ws = ws; pr.status = 'online'; pr.error = ''; pr.restarts = 0; broadcastProjects(); res(true); });
-    ws.on('message', raw => onChild(pr, raw));
-    ws.on('error', () => { if (!opened) res(false); });
-    ws.on('close', () => { if (pr.ws === ws) { pr.ws = null; if (pr.status === 'online') { pr.status = 'offline'; broadcastProjects(); } } });
-  });
-}
+const toChild = (pr, m) => { try { if (pr.proc?.connected) { pr.proc.send(m); return true; } } catch {} return false; };
 
 async function startProject(pr) {
   pr.status = 'starting'; pr.error = ''; pr.state = null; broadcastProjects();
-  pr.port = await freePort();
-  const proc = spawn(process.execPath, [SERVER, pr.path, String(pr.port)],
-    { env: { ...process.env, AGENT_HUB_PARENT: String(process.pid) }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(process.execPath, [SERVER, pr.path],
+    { env: process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   pr.proc = proc; let tail = '';
   const onData = d => { tail = (tail + d).slice(-800); };
   proc.stdout.on('data', onData); proc.stderr.on('data', onData);
   proc.on('exit', code => {
     if (pr.proc !== proc) return;
-    pr.proc = null; try { pr.ws?.close(); } catch {} pr.ws = null;
+    pr.proc = null;
     if (!projects.has(pr.id)) return; // removed on purpose
     pr.status = 'offline'; pr.error = `Stopped (code ${code}). ${tail.trim().split('\n').slice(-2).join(' ')}`.slice(0, 300);
     broadcastProjects();
     if (pr.restarts++ < 5) setTimeout(() => { if (projects.has(pr.id) && !pr.proc) startProject(pr); }, 2500);
   });
-  for (let i = 0; i < 40 && pr.proc === proc; i++) { await sleep(300); if (await tryConnect(pr)) return; }
+  proc.on('message', m => { if (pr.proc === proc) onChild(pr, m); });
+  proc.on('error', e => { tail += '\n' + e.message; });
+  for (let i = 0; i < 60 && pr.proc === proc && pr.status !== 'online'; i++) await sleep(250);
   if (pr.proc === proc && pr.status !== 'online') { pr.status = 'offline'; pr.error = ('The project server did not start. ' + tail.trim()).slice(0, 300); broadcastProjects(); }
 }
 
@@ -154,7 +144,7 @@ async function addProject(input, name, setup = false) {
 function removeProject(id) {
   const pr = projects.get(id); if (!pr) throw new Error('That project is no longer in the list.');
   projects.delete(id); save();
-  try { pr.ws?.close(); } catch {} killTree(pr.proc);
+  killTree(pr.proc);
   broadcastProjects();
 }
 
@@ -177,44 +167,30 @@ async function setupCheck() {
     const signed = s.ok && !/not logged in|logged out|no account/i.test(s.out) && !/"loggedIn"\s*:\s*false/i.test(s.out);
     add('claude-login', 'Claude sign-in', signed, signed ? 'Signed in' : 'Not signed in', 'Open a terminal and run: claude auth login');
   }
-  const gm = await probe('gemini', ['--version']); const gk = !!process.env.GEMINI_API_KEY;
-  add('gemini', 'Gemini (optional)', gm.ok && gk, gm.ok ? (gk ? 'Ready' : 'CLI found, but GEMINI_API_KEY is not set') : 'Gemini CLI not installed', 'Install the Gemini CLI and set the GEMINI_API_KEY environment variable. Skip this if you don\'t use Gemini.');
-  const dk = !!process.env.DEEPSEEK_API_KEY;
-  add('deepseek', 'DeepSeek (optional)', dk, dk ? 'Key found' : 'DEEPSEEK_API_KEY is not set', 'Set the DEEPSEEK_API_KEY environment variable. Skip this if you don\'t use DeepSeek.');
   return items;
 }
 
-// ---------- http + websocket for the page ----------
-const server = http.createServer((req, res) => {
-  if (req.url === '/' || req.url === '/index.html') {
-    res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }); res.end(fs.readFileSync(path.join(HERE, 'index.html')));
-  } else if (req.url === '/vendor/three.min.js') { // 3D library, served from this install (works offline)
-    try { res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'public, max-age=86400' }); res.end(fs.readFileSync(path.join(HERE, 'node_modules', 'three', 'build', 'three.min.js'))); }
-    catch { res.writeHead(404); res.end(); }
-  } else { res.writeHead(404); res.end(); }
-});
-const wss = new WebSocketServer({ noServer: true });
-server.on('upgrade', (req, sock, head) => wss.handleUpgrade(req, sock, head, ws => wss.emit('connection', ws, req)));
-wss.on('connection', ws => {
-  clients.add(ws); ws.on('close', () => clients.delete(ws));
-  sendTo(ws, { type: 'projects', list: [...projects.values()].map(summary) });
-  for (const pr of projects.values()) if (pr.state) sendTo(ws, { type: 'state', project: pr.id, state: pr.state });
-  ws.on('message', async raw => {
-    let m; try { m = JSON.parse(raw); } catch { return; }
-    try {
-      if (m.type === 'hub_add') {
-        try { const pr = await addProject(m.path, m.name, m.setup === true); sendTo(ws, { type: 'hub_added', id: pr.id }); }
-        catch (e) { sendTo(ws, { type: 'hub_error', msg: e.message, setup: e.setup }); }
-      } else if (m.type === 'hub_remove') removeProject(m.id);
-      else if (m.type === 'hub_check') sendTo(ws, { type: 'hub_check', items: await setupCheck() });
-      else { // everything else belongs to one project's server
-        const pr = projects.get(m.project);
-        if (!pr?.ws || pr.ws.readyState !== 1) return sendTo(ws, { type: 'toast', msg: `${pr?.name || 'That project'} isn't running right now`, error: true });
-        const { project, ...rest } = m; pr.ws.send(JSON.stringify(rest));
-      }
-    } catch (e) { sendTo(ws, { type: 'toast', msg: e.message, error: true }); }
-  });
-});
+// ---------- messages from the app window ----------
+async function onAppMessage(m) {
+  if (!m || typeof m !== 'object') return;
+  try {
+    if (m.type === 'hub_hello') { // the window (re)loaded: send it everything it needs
+      broadcast({ type: 'projects', list: [...projects.values()].map(summary) });
+      for (const pr of projects.values()) if (pr.state) broadcast({ type: 'state', project: pr.id, state: pr.state });
+      return;
+    }
+    if (m.type === 'hub_add') {
+      try { const pr = await addProject(m.path, m.name, m.setup === true); broadcast({ type: 'hub_added', id: pr.id }); }
+      catch (e) { broadcast({ type: 'hub_error', msg: e.message, setup: e.setup }); }
+    } else if (m.type === 'hub_remove') removeProject(m.id);
+    else if (m.type === 'hub_check') broadcast({ type: 'hub_check', items: await setupCheck() });
+    else { // everything else belongs to one project's server
+      const pr = projects.get(m.project);
+      const { project, ...rest } = m;
+      if (!pr || !toChild(pr, rest)) broadcast({ type: 'toast', msg: `${pr?.name || 'That project'} isn't running right now`, error: true });
+    }
+  } catch (e) { broadcast({ type: 'toast', msg: e.message, error: true }); }
+}
 
 // ---------- startup / shutdown ----------
 function shutdown() { for (const pr of projects.values()) { if (pr.proc?.exitCode === null) { if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pr.proc.pid), '/T', '/F']); else pr.proc.kill(); } } }
@@ -230,4 +206,6 @@ for (const s of [...saved, ...repoArgs.map(p => ({ path: p }))]) {
     const id = idOf(path.resolve(s.path)); if (!projects.has(id)) projects.set(id, { id, path: path.resolve(s.path), name: s.name || path.basename(s.path), status: 'offline', error: e.message, restarts: 99 });
   }
 }
-server.listen(PORT, '127.0.0.1', () => console.log(`Agent Hub → http://localhost:${PORT}  (${projects.size} project${projects.size === 1 ? '' : 's'})`));
+hubReady = true;
+broadcast({ type: 'projects', list: [...projects.values()].map(summary) });
+for (const m of early.splice(0)) onAppMessage(m);

@@ -1,5 +1,7 @@
 // Pure helpers shared by the server and the tests (no side effects on import).
 import path from 'node:path';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
 
 // Read-only shell commands that never need approval. Strict on purpose: one simple command, no shell
 // operators, no redirects, no substitution, and no git flags that can write files or run programs.
@@ -78,6 +80,41 @@ export function safeJoin(root, urlPath) {
 export const MIME = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.wav': 'audio/wav', '.mp3': 'audio/mpeg' };
+
+// What a branch preview shows for one request: a file from the worktree, an index.html, or a folder listing.
+// Never anything outside the folder and never the .git folder. Returns { status, type, body }.
+const escHtml = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+export function previewResponse(dir, urlPath, title = 'Preview') {
+  const no = (status, text) => ({ status, type: 'text/plain; charset=utf-8', body: text });
+  if (/(^|[\\/])\.git([\\/]|$)/i.test(safeDecode(String(urlPath).split('?')[0]) ?? '.git')) return no(403, 'Not allowed');
+  const f0 = safeJoin(dir, urlPath);
+  if (!f0) return no(403, 'Not allowed');
+  try {
+    let f = f0;
+    if (fs.statSync(f).isDirectory()) {
+      const idx = path.join(f, 'index.html');
+      if (!fs.existsSync(idx)) { // not a web page: list the folder instead of a blank error
+        const rel = path.relative(dir, f).split(path.sep).filter(Boolean).join('/');
+        const items = fs.readdirSync(f, { withFileTypes: true }).filter(e => e.name.toLowerCase() !== '.git')
+          .sort((x, y) => y.isDirectory() - x.isDirectory() || x.name.localeCompare(y.name))
+          .map(e => `<li><a href="/${escHtml(rel ? rel + '/' : '')}${encodeURIComponent(e.name)}${e.isDirectory() ? '/' : ''}">${escHtml(e.name)}${e.isDirectory() ? '/' : ''}</a></li>`).join('');
+        return { status: 200, type: 'text/html; charset=utf-8', body: `<!doctype html><meta charset="utf-8"><title>${escHtml(title)}</title><style>body{font:15px system-ui;background:#111;color:#ddd;margin:32px}a{color:#8ab4ff}li{margin:4px 0}</style><h2>${escHtml(title)}</h2><p>This branch has no index.html, so it isn't a web page. Here are its files:</p><ul>${items}</ul>` };
+      }
+      f = idx;
+    }
+    return { status: 200, type: MIME[path.extname(f).toLowerCase()] || 'application/octet-stream', body: fs.readFileSync(f) };
+  } catch { return no(404, 'Not found'); }
+}
+const safeDecode = s => { try { return decodeURIComponent(s); } catch { return null; } };
+
+// Content Security Policy for the app window: only the app's own files, inline scripts only when their exact
+// hash matches (so injected script can't run), no network at all. Styles stay inline (the UI builds them).
+export function appCsp(html) {
+  const hashes = [...String(html).matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+  return ["default-src 'none'", `script-src 'self' ${hashes.join(' ')}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+    "font-src 'self' data:", "connect-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-src 'none'", "worker-src 'none'"].join('; ');
+}
 
 // Did the token budget run out? budget 0 = no limit.
 export const overBudget = (used, budget) => budget > 0 && used >= budget;

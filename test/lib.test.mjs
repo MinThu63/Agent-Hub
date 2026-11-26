@@ -63,3 +63,31 @@ test('a PowerShell here-string commit message is accepted, other multi-line inpu
   assert.equal(isSafeCommand('rm x\ngit status'), false);
   assert.equal(isSafeCommand('git commit -m @"\nmsg $(whoami)\n"@'), false);
 });
+
+test('previews serve only the worktree, never .git or anything outside it', async () => {
+  const { previewResponse } = await import('../lib.mjs');
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-pv-'));
+  fs.writeFileSync(path.join(dir, 'index.html'), '<h1>hi</h1>');
+  fs.mkdirSync(path.join(dir, '.git')); fs.writeFileSync(path.join(dir, '.git', 'config'), 'secret');
+  fs.mkdirSync(path.join(dir, 'docs')); fs.writeFileSync(path.join(dir, 'docs', 'a.md'), 'x');
+  assert.equal(previewResponse(dir, '/').status, 200);
+  assert.equal(String(previewResponse(dir, '/').body), '<h1>hi</h1>');
+  assert.equal(previewResponse(dir, '/.git/config').status, 403);
+  assert.equal(previewResponse(dir, '/%2egit/config').status, 403);
+  assert.equal(previewResponse(dir, '/.GIT/config').status, 403);
+  assert.equal(previewResponse(dir, '/../x').status, 403);
+  assert.equal(previewResponse(dir, '/nope.html').status, 404);
+  const list = previewResponse(dir, '/docs/');
+  assert.equal(list.status, 200); assert.match(String(list.body), /a\.md/);
+});
+
+test('the app window policy allows only its own scripts and no network', async () => {
+  const { appCsp } = await import('../lib.mjs');
+  const crypto = await import('node:crypto');
+  const csp = appCsp('<script>var a=1</script><p>x</p><script>b()</script>');
+  const h = s => `'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`;
+  assert.ok(csp.includes(h('var a=1')) && csp.includes(h('b()')));
+  assert.match(csp, /connect-src 'none'/); assert.match(csp, /default-src 'none'/);
+  assert.ok(!/unsafe-inline[^;]*;?/.test(csp.split(';').find(d => d.trim().startsWith('script-src'))), 'inline scripts need their hash');
+});

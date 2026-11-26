@@ -76,9 +76,25 @@
   Settings); setup check (Git, Node, Claude, sign-in, Gemini and DeepSeek keys); PM now picks cheaper agents for simple work and
   proposes a fix when something fails; automated tests (`npm test`) for the pure helpers in lib.mjs.
 
-## Next (not built yet)
-- Auto-update (needs a place to host releases)
-- Nothing planned. Ideas below, or whatever real use shows is awkward.
+- Phase 1 — desktop only, Claude only (security fix): the hub and project servers no longer open any network port. Before, any
+  web page could connect to the app's local port and, for example, change the test command, which then ran in a shell. Now the
+  window, Electron, the hub and every project server talk over private IPC channels; the UI loads from the app's own `app://`
+  address under a strict content policy (only its own hashed scripts, no network), branch previews are served from private
+  `preview://` addresses in their own locked-down windows, navigation and new windows are blocked, and the window may only show
+  notifications. Messages sent while a project is still loading are queued instead of lost. Gemini and DeepSeek were removed;
+  reviews use a fresh Claude session. `npm start` opens the desktop app; the browser version and `start.ps1` are gone.
+  Tests check that nothing in the app listens on a port.
+
+## Next (agreed plan, in order)
+2. Reliability: agent states + heartbeat in an event log, the task kept on disk, real PM tools instead of JSON in chat, usage-limit
+   pause and resume (Claude Pro), concurrency cap, safe saving, code split into modules, full-flow tests on a fake Claude engine.
+3. Studio view: a three.js scene of the team (desks, meetings, raised hands), driven by the event log.
+4. Sandbox: Docker Desktop on WSL2, one container per agent, no network for agent commands except Anthropic's API.
+5. Sensitivity levels per project (Normal / Sensitive).
+6. Merge gate fully in code (review, tests in the sandbox, secret scan, risky-change flags, human approval when sensitive),
+   per-task budgets, stop-everything button, append-only audit log, optional QA role.
+7. Self-improvement: stable and dev copies, promotion only after tests and a health check, automatic rollback.
+8. Remote control (last).
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

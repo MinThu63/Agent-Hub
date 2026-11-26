@@ -1,62 +1,191 @@
-// Electron wrapper: starts the hub with system Node, shows it in a window.
-import { app, BrowserWindow, shell } from 'electron';
+// Agent Hub desktop app. Starts the hub (with the system's Node) as a child process and talks to it over a
+// private IPC channel. Nothing listens on a network port: the window loads the UI from the app's own
+// app:// address, and branch previews are served from preview:// addresses by this process.
+import { app, BrowserWindow, ipcMain, protocol, session, shell } from 'electron';
 import { spawn, execFileSync } from 'node:child_process';
-import net from 'node:net';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { previewResponse, appCsp } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ICON = path.join(HERE, 'build', 'icon.png');
+const APP_URL = 'app://hub/index.html';
 app.setName('Agent Hub');
-app.setPath('userData', path.join(app.getPath('appData'), 'Agent Hub'));
-let hub = null, win = null;
+app.setPath('userData', process.env.AGENT_HUB_SMOKE_USERDATA || path.join(app.getPath('appData'), 'Agent Hub'));
 
-const freePort = () => new Promise(res => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
-});
-const waitFor = async (port, ms = 15000) => {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    const ok = await new Promise(r => { const c = net.connect(port, '127.0.0.1', () => { c.destroy(); r(true); }); c.on('error', () => r(false)); });
-    if (ok) return true;
-    await new Promise(r => setTimeout(r, 200));
-  }
-  return false;
-};
+// Both schemes behave like normal secure origins (so localStorage, fetch of own files etc. work) but are private to this app.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: 'preview', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
 
-function userEnv(k) { // read user-level env var (Windows) if this process lacks it
-  if (process.env[k] || process.platform !== 'win32') return process.env[k];
-  try { return execFileSync('powershell', ['-NoProfile', '-Command', `[Environment]::GetEnvironmentVariable('${k}','User')`], { encoding: 'utf8' }).trim() || undefined; } catch { return undefined; }
+let hub = null, win = null, quitting = false, hubRestarts = 0;
+const toWindow = m => { if (win && !win.isDestroyed()) win.webContents.send('hub:msg', m); };
+
+// ---------- the hub process ----------
+function findNode() { // the agents' tools need a real Node, not Electron's
+  try { return execFileSync(process.platform === 'win32' ? 'where' : 'which', ['node'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim(); } catch { return 'node'; }
 }
-
-async function start() {
-  const port = await freePort();
+function hubEnv() {
   const env = { ...process.env };
   if (app.isPackaged) env.AGENT_HUB_DATA = path.join(app.getPath('userData'), 'agent-hub');
-  for (const k of ['GEMINI_API_KEY', 'DEEPSEEK_API_KEY']) { const v = userEnv(k); if (v) env[k] = v; }
+  delete env.ELECTRON_RUN_AS_NODE;
   if (!env.CLAUDE_BIN) {
     try { env.CLAUDE_BIN = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim(); } catch {}
   }
-  hub = spawn('node', ['hub.mjs', String(port)], { cwd: HERE, env, windowsHide: true, stdio: 'ignore', shell: process.platform === 'win32' });
-  hub.stdout?.removeAllListeners?.();
-  hub.on('exit', () => { hub = null; if (win) app.quit(); });
-  if (!(await waitFor(port))) { console.error('Hub did not start. Is Node installed and on PATH?'); app.quit(); return; }
-  win = new BrowserWindow({ width: 1400, height: 900, title: 'Agent Hub', icon: path.join(HERE, 'build', 'icon.png'), autoHideMenuBar: true });
-  win.loadURL(`http://127.0.0.1:${port}`);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    // A branch preview (a local page this app serves) opens in its own app window; everything else opens in the normal browser.
-    try { const u = new URL(url); if (u.hostname === '127.0.0.1' && u.port !== String(port)) return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 780, title: 'Preview', autoHideMenuBar: true, icon: path.join(HERE, 'build', 'icon.png') } }; } catch {}
-    shell.openExternal(url); return { action: 'deny' };
+  return env;
+}
+const NODE = findNode();
+function startHub() {
+  hub = spawn(NODE, [path.join(HERE, 'hub.mjs')], { cwd: HERE, env: hubEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  const me = hub;
+  me.stdout.on('data', d => process.stdout.write(d)); me.stderr.on('data', d => process.stderr.write(d));
+  me.on('message', onHubMessage);
+  me.on('error', e => console.error('hub:', e.message));
+  me.on('exit', code => {
+    if (hub !== me) return;
+    hub = null;
+    if (quitting) return;
+    toWindow({ type: 'hub_down' });
+    if (hubRestarts++ < 5) setTimeout(() => { if (!quitting) { startHub(); toWindow({ type: 'hub_restarted' }); } }, 1500);
+    else console.error(`The hub stopped (code ${code}) and could not be restarted.`);
   });
-  win.on('closed', () => { win = null; });
+}
+function onHubMessage(m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'projects') hubRestarts = 0;
+  if (m.type === 'preview') return openPreview(m.project, m.branch, m.dir);
+  if (m.type === 'preview_stop') return closePreview(m.project, m.branch);
+  toWindow(m);
 }
 
-function stop() {
+// Only the app's own window may talk to the hub.
+ipcMain.on('hub:send', (e, msg) => {
+  if (!win || e.sender !== win.webContents || !e.senderFrame || e.senderFrame !== win.webContents.mainFrame) return;
+  if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+  try { hub?.connected && hub.send(msg); } catch {}
+});
+
+// ---------- app:// — the UI itself (index.html and the 3D library), nothing else ----------
+const APP_FILES = {
+  '/index.html': { file: path.join(HERE, 'index.html'), type: 'text/html; charset=utf-8' },
+  '/vendor/three.min.js': { file: path.join(HERE, 'node_modules', 'three', 'build', 'three.min.js'), type: 'text/javascript; charset=utf-8' },
+};
+function serveApp(req) {
+  const u = new URL(req.url), f = u.host === 'hub' && APP_FILES[u.pathname];
+  if (!f) return new Response('Not found', { status: 404 });
+  try {
+    const body = fs.readFileSync(f.file);
+    const headers = { 'content-type': f.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+    if (u.pathname === '/index.html') headers['content-security-policy'] = appCsp(body.toString('utf8'));
+    return new Response(body, { headers });
+  } catch { return new Response('Not found', { status: 404 }); }
+}
+
+// ---------- preview:// — one private address per open preview, serving only that worktree's files ----------
+const previews = new Map(); // token -> { project, branch, dir, win }
+function openPreview(project, branch, dir) {
+  for (const [t, p] of previews) if (p.project === project && p.branch === branch && p.win && !p.win.isDestroyed()) { p.win.focus(); return; }
+  if (!dir || !fs.existsSync(dir)) return toWindow({ type: 'toast', project, msg: 'That worktree is gone.', error: true });
+  const token = crypto.randomBytes(12).toString('hex');
+  const pw = new BrowserWindow({ width: 1100, height: 780, title: `Preview: ${branch}`, icon: ICON, autoHideMenuBar: true,
+    webPreferences: { partition: 'preview', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
+  previews.set(token, { project, branch, dir, win: pw });
+  lockNavigation(pw, url => url.startsWith(`preview://${token}/`));
+  pw.on('closed', () => previews.delete(token));
+  pw.loadURL(`preview://${token}/`);
+  toWindow({ type: 'toast', project, msg: `Opened the preview of ${branch}` });
+}
+function closePreview(project, branch) {
+  for (const [t, p] of previews) if (p.project === project && p.branch === branch) { previews.delete(t); if (p.win && !p.win.isDestroyed()) p.win.close(); }
+}
+function servePreview(req) {
+  const u = new URL(req.url), p = previews.get(u.host);
+  if (!p) return new Response('This preview is closed.', { status: 404 });
+  const r = previewResponse(p.dir, u.pathname, p.branch);
+  return new Response(r.body, { status: r.status, headers: { 'content-type': r.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+}
+
+// ---------- window hardening ----------
+// A window may only show its own pages. Links to the web open in the normal browser; nothing opens inside the app.
+function lockNavigation(w, allowed) {
+  w.webContents.on('will-navigate', (e, url) => { if (!allowed(url)) { e.preventDefault(); openExternal(url); } });
+  w.webContents.on('will-redirect', (e, url) => { if (!allowed(url)) e.preventDefault(); });
+  w.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  w.webContents.on('will-attach-webview', e => e.preventDefault());
+}
+const openExternal = url => { try { if (/^https?:$/.test(new URL(url).protocol)) shell.openExternal(url); } catch {} };
+
+function hardenSessions() {
+  // The app window may show desktop notifications and nothing else (no camera, mic, location, …). Previews get nothing.
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'notifications' && wc === win?.webContents));
+  session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'notifications' && !!win && wc === win.webContents);
+  const pv = session.fromPartition('preview');
+  pv.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  pv.setPermissionCheckHandler(() => false);
+  pv.protocol.handle('preview', servePreview);
+  protocol.handle('app', serveApp);
+  // The app window never talks to the network.
+  session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|devtools|chrome-extension):/.test(d.url) && !d.url.startsWith('data:') && !d.url.startsWith('blob:') }));
+}
+
+// Refuse to work at all if someone tries to add a window or webview that isn't ours.
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-attach-webview', e => e.preventDefault());
+});
+
+async function start() {
+  hardenSessions();
+  startHub();
+  win = new BrowserWindow({ width: 1400, height: 900, title: 'Agent Hub', icon: ICON, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false } });
+  lockNavigation(win, url => url === APP_URL || url.startsWith(APP_URL + '#'));
+  win.on('closed', () => { win = null; });
+  if (process.env.AGENT_HUB_SMOKE) smokeTest();
+  win.loadURL(APP_URL);
+}
+
+// AGENT_HUB_SMOKE=1: start, check that the window got its projects over IPC, print the result and quit.
+function smokeTest() {
+  const end = (ok, info) => { console.log(`SMOKE ${ok ? 'PASS' : 'FAIL'} ${JSON.stringify(info)}`); quitting = true; app.exit(ok ? 0 : 1); };
+  const timer = setTimeout(() => end(false, { reason: 'timeout' }), 45000);
+  win.webContents.on('console-message', (...a) => { const d = a[0]?.message !== undefined ? a[0] : { level: a[1], message: a[2] }; if (d.level === 'error' || d.level === 3) console.log('renderer error:', d.message); });
+  win.webContents.on('did-finish-load', () => {
+    const poll = setInterval(async () => {
+      try {
+        const r = await win.webContents.executeJavaScript(`({ conn: document.querySelector('#conn')?.textContent || '', projects: typeof PROJ === 'object' ? Object.values(PROJ).map(p => ({ name: p.name, status: p.status, hasState: !!p.state })) : null, hubBridge: typeof window.hub, ws: typeof WebSocket })`);
+        if (r.projects && r.projects.length && r.projects.every(p => p.status !== 'starting') && r.projects.some(p => p.hasState)) {
+          clearInterval(poll);
+          if (process.env.AGENT_HUB_SMOKE !== 'deep') { clearTimeout(timer); return end(true, r); }
+          // deep: also open a preview of main, let the 3D view load, and save a screenshot of each window
+          win.webContents.executeJavaScript(`send({ type: 'preview', branch: S.main })`);
+          await new Promise(res => setTimeout(res, 6000));
+          r.three = await win.webContents.executeJavaScript(`typeof THREE === 'object' ? THREE.REVISION : 'not loaded'`);
+          r.storage = await win.webContents.executeJavaScript(`(localStorage.setItem('smoke', '1'), localStorage.getItem('smoke'))`);
+          const pv = [...previews.values()][0];
+          r.preview = pv ? await pv.win.webContents.executeJavaScript('document.body.innerText.slice(0, 120)') : 'no preview window';
+          const shots = process.env.AGENT_HUB_SMOKE_SHOTS;
+          if (shots) { fs.writeFileSync(path.join(shots, 'main.png'), (await win.webContents.capturePage()).toPNG()); if (pv) fs.writeFileSync(path.join(shots, 'preview.png'), (await pv.win.webContents.capturePage()).toPNG()); }
+          clearTimeout(timer); end(true, r);
+        }
+      } catch (e) { clearInterval(poll); clearTimeout(timer); end(false, { error: e.message }); }
+    }, 500);
+  });
+}
+
+function stopHub() {
+  quitting = true;
   if (!hub) return;
   if (process.platform === 'win32') { try { execFileSync('taskkill', ['/pid', String(hub.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} } else hub.kill();
   hub = null;
 }
 
-app.whenReady().then(start);
-app.on('window-all-closed', () => app.quit());
-app.on('before-quit', stop);
+if (!app.requestSingleInstanceLock()) app.quit(); // one Agent Hub at a time: two would fight over the same worktrees
+else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(start);
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', stopHub);
+}

@@ -114,7 +114,7 @@ function killTree(proc) {
 
 function onChild(pr, m) {
   if (!m || typeof m !== 'object') return;
-  if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; pr.restarts = 0; toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken }); broadcastProjects(); return; }
+  if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken }); for (const r of (pr.pendingReports || []).splice(0)) toChild(pr, r); broadcastProjects(); return; }
   if (m.type === 'state') pr.state = m.state;
   if (m.type === 'limit') { // the Claude usage allowance is shared by every project: pause them all until it resets
     for (const o of projects.values()) if (o !== pr) toChild(o, { type: 'limit_pause', resetsAt: m.resetsAt });
@@ -138,7 +138,10 @@ async function startProject(pr) {
     pr.status = 'offline'; pr.error = `Stopped (code ${code}). ${tail.trim().split('\n').slice(-2).join(' ')}`.slice(0, 300);
     if (code) crash('project server', `The project server for "${pr.name}" stopped with exit code ${code}. Last output:\n${tail.trim().slice(-1200)}`);
     broadcastProjects();
-    if (pr.restarts++ < 5) setTimeout(() => { if (projects.has(pr.id) && !pr.proc) startProject(pr); }, 2500);
+    if (code === 2 || code === 3) return; // a setup problem (no commits, detached HEAD, folder gone): restarting can't help
+    pr.crashes = (pr.crashes || []).filter(t => Date.now() - t < 10 * 60 * 1000); pr.crashes.push(Date.now());
+    if (pr.crashes.length <= 5) setTimeout(() => { if (projects.has(pr.id) && !pr.proc) startProject(pr); }, 2500);
+    else { pr.error = `Stopped after crashing ${pr.crashes.length} times in 10 minutes. ${pr.error}`.slice(0, 300); broadcastProjects(); }
   });
   proc.on('message', m => { if (pr.proc === proc) onChild(pr, m); });
   proc.on('error', e => { tail += '\n' + e.message; });
@@ -237,6 +240,8 @@ async function onAppMessage(m) {
     else { // everything else belongs to one project's server
       const pr = projects.get(m.project);
       const { project, ...rest } = m;
+      // Messages only the hub itself may send to a project (the sandbox token, the shared usage-limit pause, crash reports).
+      if (['secret', 'limit_pause', 'self_report', 'hello'].includes(rest.type)) return;
       if (!pr || !toChild(pr, rest)) broadcast({ type: 'toast', msg: `${pr?.name || 'That project'} isn't running right now`, error: true });
     }
   } catch (e) { broadcast({ type: 'toast', msg: e.message, error: true }); }
@@ -265,7 +270,7 @@ function remoteState() {
   const list = [...projects.values()].map(p => {
     const st = p.state || {}; if (st.plan?.status === 'rejected') limit = Math.max(limit, st.plan.resetsAt || 0);
     const pmLog = st.pm?.log || [];
-    return { id: p.id, name: p.name, online: p.status === 'online', sensitive: st.settings?.level === 'sensitive',
+    return { id: p.id, name: p.name, online: p.status === 'online', sensitive: !st.settings || st.settings.level === 'sensitive', // not loaded yet: treated as sensitive (view-only) until it is
       agents: (st.worktrees || []).filter(w => w.agent).map(w => ({ branch: w.br, status: w.agent.status, task: String(w.agent.task || '').slice(0, 140), req: w.agent.req ? { id: w.agent.req.id, text: String(w.agent.req.text || '').slice(0, 300) } : null })),
       pm: { status: st.pm ? ({ running: 'thinking…', paused: 'paused' }[st.pm.status] || 'ready') : 'not started', last: pmLog.filter(e => e.kind === 'text' && e.text).slice(-3).map(e => String(e.text).slice(0, 400)) },
       proposals: pmLog.reduce((n, e) => n + (e.blocks || []).reduce((k, b) => k + (b.type === 'plan' && !b.dismissed ? b.tasks.filter(t => t.state === 'todo' && !t.approved).length : b.type === 'actions' ? b.items.filter(i => i.status === 'proposed').length : 0), 0), 0) };
@@ -287,7 +292,8 @@ function crash(where, text) {
   if (Date.now() - (recentCrash.get(sig) || 0) < 10 * 60 * 1000) return; // the same problem at most once per 10 minutes
   recentCrash.set(sig, Date.now());
   try { fs.mkdirSync(STORE_DIR, { recursive: true }); fs.appendFileSync(CRASHES, JSON.stringify({ t: Date.now(), where, text: String(text).slice(0, 3000), version: process.env.AGENT_HUB_VERSION || '' }) + '\n'); } catch {}
-  for (const pr of projects.values()) if (isSelfRepo(pr.path)) toChild(pr, { type: 'self_report', where, text: String(text).slice(0, 3000), version: process.env.AGENT_HUB_VERSION || '' });
+  const rep = { type: 'self_report', where, text: String(text).slice(0, 3000), version: process.env.AGENT_HUB_VERSION || '' };
+  for (const pr of projects.values()) if (isSelfRepo(pr.path) && !toChild(pr, rep)) (pr.pendingReports ||= []).push(rep); // its server is down (maybe the crash itself): deliver when it is back
 }
 
 // ---------- startup / shutdown ----------
@@ -297,7 +303,10 @@ process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
 
 let saved = [];
-try { saved = JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch {}
+if (fs.existsSync(STORE)) {
+  try { saved = JSON.parse(fs.readFileSync(STORE, 'utf8')); if (!Array.isArray(saved)) throw new Error('not a list'); }
+  catch { saved = []; const aside = `${STORE}.corrupt-${Date.now()}`; try { fs.renameSync(STORE, aside); } catch {} setTimeout(() => broadcast({ type: 'toast', msg: `Your project list could not be read, so it was kept aside as ${path.basename(aside)} and the list starts empty. Add your projects again (their data is still there).`, error: true }), 4000); }
+}
 for (const s of [...saved, ...repoArgs.map(p => ({ path: p }))]) {
   try { await addProject(s.path, s.name); }
   catch (e) { // keep it visible (offline) so the user can see why and remove it

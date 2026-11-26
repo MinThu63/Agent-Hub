@@ -86,15 +86,23 @@ export const MIME = { '.html': 'text/html; charset=utf-8', '.htm': 'text/html; c
 const escHtml = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export function previewResponse(dir, urlPath, title = 'Preview') {
   const no = (status, text) => ({ status, type: 'text/plain; charset=utf-8', body: text });
-  if (/(^|[\\/])\.git([\\/]|$)/i.test(safeDecode(String(urlPath).split('?')[0]) ?? '.git')) return no(403, 'Not allowed');
+  const decoded = safeDecode(String(urlPath).split('?')[0]);
+  // No Windows alternate names: "::$DATA" streams, 8.3 short names (GIT~1) or anything with a colon or tilde-digit.
+  if (decoded == null || /:|~\d/.test(decoded) || /(^|[\\/])\.git([\\/]|$)/i.test(decoded)) return no(403, 'Not allowed');
   const f0 = safeJoin(dir, urlPath);
   if (!f0) return no(403, 'Not allowed');
   try {
-    let f = f0;
+    // The real location on disk (follows junctions, symlinks and short names) must still be inside the folder, and
+    // never inside a .git folder.
+    let root; try { root = fs.realpathSync.native(dir); } catch { return no(404, 'Not found'); }
+    let real; try { real = fs.realpathSync.native(f0); } catch { return no(404, 'Not found'); }
+    const rel = path.relative(root, real);
+    if (rel.startsWith('..') || path.isAbsolute(rel) || /(^|[\\/])\.git([\\/]|$)/i.test(rel)) return no(403, 'Not allowed');
+    let f = real;
     if (fs.statSync(f).isDirectory()) {
       const idx = path.join(f, 'index.html');
       if (!fs.existsSync(idx)) { // not a web page: list the folder instead of a blank error
-        const rel = path.relative(dir, f).split(path.sep).filter(Boolean).join('/');
+        const rel = path.relative(root, f).split(path.sep).filter(Boolean).join('/');
         const items = fs.readdirSync(f, { withFileTypes: true }).filter(e => e.name.toLowerCase() !== '.git')
           .sort((x, y) => y.isDirectory() - x.isDirectory() || x.name.localeCompare(y.name))
           .map(e => `<li><a href="/${escHtml(rel ? rel + '/' : '')}${encodeURIComponent(e.name)}${e.isDirectory() ? '/' : ''}">${escHtml(e.name)}${e.isDirectory() ? '/' : ''}</a></li>`).join('');

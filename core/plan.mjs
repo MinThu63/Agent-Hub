@@ -4,7 +4,16 @@
 export const BRANCH_RE = /^[A-Za-z0-9._/-]{1,60}$/;
 const ROLES = ['builder', 'qa'];
 const MODELS = ['', 'sonnet', 'opus', 'haiku'];
-const validBranch = (b, main) => BRANCH_RE.test(b) && b !== main && !b.startsWith('-') && !b.includes('..') && !b.endsWith('/') && !b.endsWith('.lock');
+// Why a branch name can't be used ('' when it is fine). Stricter than git, so a bad name never reaches git as a raw error.
+export function branchProblem(b, main = 'main') {
+  b = String(b || '');
+  if (!BRANCH_RE.test(b)) return 'Branch names may only use letters, digits, ".", "_", "-" and "/" (at most 60).';
+  if (b === main || b.toUpperCase() === 'HEAD') return `"${b}" is reserved.`;
+  if (b.includes('..') || b.includes('//') || b.endsWith('/') || b.endsWith('.')) return `"${b}" is not a valid branch name (no "..", "//", or a trailing "/" or ".").`;
+  if (b.split('/').some(c => !c || c.startsWith('.') || c.startsWith('-') || c.endsWith('.lock'))) return `"${b}" is not a valid branch name (no part may start with "." or "-" or end with ".lock").`;
+  return '';
+}
+const validBranch = (b, main) => !branchProblem(b, main);
 
 // d: { summary, output, tasks: [{ id, branch, title, prompt, files, after, role, model }] }
 // existing: branches that already exist (new work must use new branch names).

@@ -118,6 +118,16 @@
   Tailscale), paired with a one-time link (only its hash is stored), with Host/Origin checks, lockout after repeated wrong tokens and
   a log of every remote action. From the phone: watch every project, talk to a PM, answer approvals, stop agents, stop all. Sensitive
   projects are view-only (stopping still works). Merging, settings and installs are never available remotely.
+- Fixes from the 26 Nov test report (docs/test-report-2026-11-26.md): sandbox can no longer get commands run on the host (the
+  worktree's .git pointer is covered read-only in the container, the host verifies every worktree pointer before running git and
+  never uses core.fsmonitor, agents may not edit under .git); previews resolve the real path (no Windows aliases or junctions); a
+  sensitive level fails closed (mark in .git, damaged settings => sensitive); Stop all cancels retries and running tests and holds
+  automatic follow-ups; stronger secret and risky-change checks (incl. network calls in tests, editor/git config files); symlinks made
+  in the sandbox no longer block saving; dev runs never roll back; rollback only to older good versions; worker cap on messages and
+  autopilot follow-ups; the PM chat fallback and Glob go through the same checks; per-agent sandbox networks; the token is no longer
+  on a command line; safe branch names and unique worktree folders; main branch remembered per project; no restart loops; damaged
+  project list kept aside; window cannot send hub-only messages; refused phone actions logged; Studio fits big teams; light markdown
+  in chats. 50 tests.
 
 ## Next (agreed plan, in order)
 2. Reliability: agent states + heartbeat in an event log, the task kept on disk, real PM tools instead of JSON in chat, usage-limit

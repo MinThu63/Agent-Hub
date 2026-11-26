@@ -64,7 +64,7 @@ export function startRemote(opts) {
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) return json(res, 413, { error: 'Too large' }); }
         let body; try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'Bad request' }); }
         const state = opts.getState(), project = state.projects.find(p => p.id === body.project);
-        let msg; try { msg = remoteAction(body, project); } catch (e) { return json(res, 403, { error: e.message }); }
+        let msg; try { msg = remoteAction(body, project); } catch (e) { opts.log?.({ kind: 'remote_refused', from: who, project: project?.name || '', action: String(body.type || '').slice(0, 40), why: e.message.slice(0, 120) }); return json(res, 403, { error: e.message }); }
         opts.log?.({ kind: 'remote_action', from: who, project: project?.name || '', action: body.type, branch: body.branch || '' });
         opts.act(project?.id, msg);
         return json(res, 200, { ok: true });

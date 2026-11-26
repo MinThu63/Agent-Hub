@@ -321,6 +321,7 @@
   .gf{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0}.gf.bad{border-color:var(--danger)}.gf.warn{border-color:var(--ring-wait)}
   .gf ul{margin:6px 0 8px 18px;padding:0}.gf li{margin:3px 0;font-size:13px}.gf code{font-size:12px}
   .audit{font:12px ui-monospace,Consolas,monospace;max-height:420px;overflow:auto}.audit div{padding:3px 0;border-bottom:1px solid var(--line)}.audit .k{display:inline-block;min-width:84px;color:var(--dim)}
+  .md ul,.md ol{margin:4px 0 4px 20px;padding:0}.md li{margin:2px 0}.md pre{white-space:pre-wrap;font-size:12px;background:var(--paper,transparent);border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:6px 0}.md code{font-size:.92em}.mdh{font-weight:600;margin:6px 0 2px}.mdgap{height:6px}
   .sbtok{display:flex;gap:6px;margin-top:8px}.sbtok input{flex:1;min-width:0}
   .srow>span{flex:1;min-width:0}.srow>select,.srow>input[type=checkbox],.srow>input[type=number]{flex:none;width:auto}
   label.chk{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px}
@@ -1380,7 +1381,7 @@ function setTab(t){TAB=t;FORCE_BOTTOM=t==='chat';if(t==='changes')askChanges();r
 function chatHtml(a){
   const h=a.log.map(l=>{
     if(l.kind==='user')return `<div class="b user">${esc(l.text)}</div>`;
-    if(l.kind==='text')return (l.text?`<div class="b ag">${esc(l.text)}</div>`:'')+(l.blocks||[]).map((b,bi)=>b.type==='plan'?planHtml(l,bi,b):actionsHtml(l,bi,b)).join('');
+    if(l.kind==='text')return (l.text?`<div class="b ag md">${mdLite(l.text)}</div>`:'')+(l.blocks||[]).map((b,bi)=>b.type==='plan'?planHtml(l,bi,b):actionsHtml(l,bi,b)).join('');
     if(l.kind==='tool')return `<div class="tl">${esc(l.text)}</div>`;
     if(l.kind==='sub')return subCard(a,l);
     if(l.kind==='ask'){const live=!l.res&&a.req&&a.req.text===l.text;
@@ -1416,6 +1417,20 @@ function findingsHtml(d){
   if(f.risky.length)h+=`<div class="gf ${f.riskyOpen?'warn':''}"><b>${f.riskyOpen?'Risky changes — check them before merging':f.sensitive?'✓ Risky changes — you checked them':'Changes worth a look'}</b><ul>${f.risky.map(r=>`<li><b>${esc(r.kind)}</b> — <code>${esc(r.file)}</code>: ${esc(r.detail)}</li>`).join('')}</ul>${f.riskyOpen?`<div class="req"><button class="ok" data-gack="risky" data-key="${esc(key(f.risky))}">I checked these — allow</button></div>`:f.sensitive?'':'<div class="pm">Shown to the reviewer too. In a sensitive project you would have to confirm them.</div>'}</div>`;
   if(f.needReview)h+=`<div class="gf warn"><b>Needs an approving review</b><div class="pm">${f.sensitive?'Sensitive project: every change is reviewed before merging.':'This project requires a review before merging (Settings).'} Autopilot asks for it by itself when the agent finishes.</div></div>`;
   return h}
+// Light markdown for agent and PM replies. The text is escaped first, so nothing it contains can become HTML.
+function mdLite(t){
+  const lines=esc(t).split('\n'),out=[];let list=null,code=false,buf=[];
+  const inline=s=>s.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,!?:;]|$)/g,'$1<i>$2</i>').replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'$1 <span class="pm">($2)</span>');
+  const flush=()=>{if(list){out.push(`<${list.t}>${list.items.map(i=>`<li>${inline(i)}</li>`).join('')}</${list.t}>`);list=null}};
+  for(const l of lines){
+    if(/^```/.test(l)){if(code){out.push(`<pre>${buf.join('\n')}</pre>`);buf=[];code=false}else{flush();code=true}continue}
+    if(code){buf.push(l);continue}
+    const h=/^(#{1,4})\s+(.*)$/.exec(l),ul=/^\s*[-*]\s+(.*)$/.exec(l),ol=/^\s*\d+[.)]\s+(.*)$/.exec(l);
+    if(h){flush();out.push(`<div class="mdh">${inline(h[2])}</div>`)}
+    else if(ul||ol){const t=ul?'ul':'ol';if(!list||list.t!==t){flush();list={t,items:[]}}list.items.push((ul||ol)[1])}
+    else{flush();out.push(l.trim()?`<div>${inline(l)}</div>`:'<div class="mdgap"></div>')}
+  }
+  if(code)out.push(`<pre>${buf.join('\n')}</pre>`);flush();return out.join('')}
 function reviewHtml(a,d){
   const W=S.workers||[],rv=a.review,defaultRv=W.find(k=>k!==a.h)||W[0];
   const sel='';
@@ -1508,7 +1523,8 @@ function renderPanel(){
   if(TAB==='changes'&&d&&!d.error){
     const g=d.gate;
     const qd=agentOf(PANEL)?.queued;
-    pf.innerHTML=`<span class="${g.ok||qd?'okc':'warn'}">${qd?'⏳ Merging automatically — '+esc(qd):g.ok?'Ready to merge into '+esc(S.main):esc(g.reason)+' — press Merge and it will be handled for you'}</span><button class="ok" id="mergeBtn" ${qd?'disabled':''} title="${g.ok?'git merge --no-ff '+esc(PANEL):'Works through the blockers by itself, then merges'}">${qd?'Queued':'Merge into '+esc(S.main)}</button>`;
+    const needsBoss=!g.ok&&/secret|Risky changes|uncommitted|still open/i.test(g.reason||'');
+    pf.innerHTML=`<span class="${g.ok||qd?'okc':'warn'}">${qd?'⏳ Merging automatically — '+esc(qd):g.ok?'Ready to merge into '+esc(S.main):esc(g.reason)+(needsBoss?' — this needs you (see above)':' — press Merge and it will be handled for you')}</span><button class="ok" id="mergeBtn" ${qd?'disabled':''} title="${g.ok?'git merge --no-ff '+esc(PANEL):'Works through the blockers by itself, then merges'}">${qd?'Queued':'Merge into '+esc(S.main)}</button>`;
     $('#mergeBtn').onclick=()=>send({type:'merge',branch:PANEL});
   }else pf.innerHTML='';
 
@@ -1630,7 +1646,7 @@ const fmtK=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(
 function setHtml(){
   const st=S.settings||{};
   const stale=S.stale||[];
-  return `<div class="shd"><b>Settings — ${esc(S.repo)}</b><button id="setX" title="Close">×</button></div>
+  return `<div class="shd"><b>Settings — ${esc(PROJ[CUR]?.name||S.repo)}</b><button id="setX" title="Close">×</button></div>
     <div class="srow" style="border-top:0"><span><b>Usage</b><small><a href="#" id="setUse">See what each agent used</a> — tokens, time and share of work.</small></span></div>
     ${S.self?releasesHtml():''}
     ${remoteHtml()}

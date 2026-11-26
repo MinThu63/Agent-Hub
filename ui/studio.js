@@ -15,7 +15,9 @@
     dark: { bg: 0x1d1f23, floor: 0x24272c, grid: 0x30343a, wall: 0x22252a, desk: 0x3b3f46, deskTop: 0x4a4f57, screen: 0x0d0f12, table: 0x41454c, shelf: 0x4b4f56,
       ink: '#e8e6e1', dim: '#9aa0a6', paper: '#2a2d33', worker: 0xe08a6d, qa: 0x2dd4bf, pm: 0xc06ad8, reviewer: 0x4ade80, skin: 0xe6c3a2, idle: 0x5c6068, parcel: 0xb9864f },
   };
-  const ST = { running: '#1d4ed8', waiting: '#d97706', done: '#15803d', idle: '#8b8b8b', paused: '#7c3aed' };
+  const ST_LIGHT = { running: '#1d4ed8', waiting: '#b45309', done: '#15803d', idle: '#6b6b6b', paused: '#6d28d9' };
+  const ST_DARK = { running: '#93c5fd', waiting: '#fbbf24', done: '#4ade80', idle: '#b0b4ba', paused: '#c4b5fd' }; // readable on the dark labels
+  const ST = new Proxy({}, { get: (_, k) => (S.dark ? ST_DARK : ST_LIGHT)[k] });
   const S = { ready: false, dark: false, el: null, renderer: null, scene: null, camera: null, raf: 0, visible: false, people: new Map(), desks: [], parcels: [], merged: new Set(), first: true,
     api: null, ray: null, mouse: null, hover: null, zoom: 1, rotY: 0, dragging: false, lastX: 0, state: null, wallTex: null, wallCtx: null, wallKey: '' };
 
@@ -109,7 +111,14 @@
     S.pm = makePerson(p.pm); S.pm.position.set(0, 0, -5.85); S.pm.userData.target = new THREE.Vector3(0, 0, -5.85); S.pm.userData.key = '@pm'; scene.add(S.pm);
   }
   // desks: rows in front of the table, 4 per row
-  function deskPos(i) { const row = Math.floor(i / 4), col = i % 4; return { x: (col - 1.5) * 3, z: -1 + row * 2.8 }; }
+  const colsFor = n => n <= 2 ? Math.max(1, n) : n <= 4 ? n : n <= 6 ? 3 : n <= 8 ? 4 : 5;
+  function deskPos(i, n = Math.max(i + 1, 4)) { const cols = colsFor(n), row = Math.floor(i / cols), col = i % cols; return { x: (col - (cols - 1) / 2) * 3.4, z: -0.6 + row * 3.4 }; }
+  function relayout(order) { // order: desks in the order of the agents
+    const n = order.length; order.forEach((d, i) => { const p = deskPos(i, n); d.x = p.x; d.z = p.z; d.g.position.set(p.x, 0, p.z); });
+    const cols = colsFor(n), rows = Math.ceil(n / cols) || 1;
+    S.fit = 12.5 + Math.max(0, rows - 1) * 3.2 + Math.max(0, cols - 3) * 2.2; S.lookZ = -2.4 + Math.max(0, rows - 1) * 1.4;
+    S.labelScale = n > 6 ? .45 : .55;
+  }
   function makeDesk(i) {
     const THREE = T(), p = PAL[S.dark ? 'dark' : 'light'], { x, z } = deskPos(i), g = new THREE.Group();
     const top = box(1.7, .08, .8, p.deskTop); top.position.y = .76; g.add(top);
@@ -135,6 +144,7 @@
     // people that left
     for (const [b, per] of S.people) if (!live.has(b)) { S.scene.remove(per); if (per.userData.desk) per.userData.desk.used = false, per.userData.desk.g.visible = false; S.people.delete(b); }
     const reviewing = workers.filter(w => w.agent.review?.status === 'running');
+    const order = [];
     let seat = 0;
     workers.forEach(w => {
       const a = w.agent; let per = S.people.get(w.br);
@@ -145,7 +155,7 @@
         per.position.set(d.x + (Math.random() - .5) * 4, 0, 7); // walks in from the front
         S.scene.add(per); S.people.set(w.br, per);
       }
-      const u = per.userData, d = u.desk, inReview = a.review?.status === 'running';
+      const u = per.userData, d = u.desk, inReview = a.review?.status === 'running'; order.push(d);
       u.state = a.status; u.stalled = a.stalled; u.inReview = inReview;
       // pace: tool calls in the last minute
       const now = Date.now(); u.pace = Math.min(3, .6 + (a.log || []).filter(l => l.kind === 'tool' && now - l.t < 60000).length * .25);
@@ -166,6 +176,8 @@
       else if (a.status === 'done') drawMarker(u.marker, '✓', ST.done);
       else if (a.status === 'paused') drawMarker(u.marker, 'z', ST.paused);
     });
+    if (order.map(d => d.g.uuid).join() !== S.layoutKey) { S.layoutKey = order.map(d => d.g.uuid).join(); relayout(order); for (const per of S.people.values()) { const u = per.userData; if (!u.inReview) u.target.set(u.desk.x, 0, u.desk.z - .62); } }
+    for (const per of S.people.values()) { const sc = S.labelScale || .55; per.userData.label.scale.set(sc * 4, sc, 1); }
     // reviewers at the table
     for (const r of S.reviewers || []) S.scene.remove(r);
     S.reviewers = reviewing.map((w, i) => { const r = makePerson(p.reviewer); const ang = Math.PI * .15 - i * .55; r.position.set(Math.cos(ang) * 2.1, 0, -4.2 + Math.sin(ang) * 2.1); r.userData.target = r.position.clone(); r.userData.state = 'running'; r.userData.reviewer = true; r.userData.key = w.br; drawLabel(r.userData.label, 'Reviewer', `reading ${w.br}`, ST.done); S.scene.add(r); return r; });
@@ -173,14 +185,14 @@
     const pm = st.pm, pu = S.pm.userData;
     pu.state = pm?.status === 'running' ? 'running' : pm?.status === 'paused' ? 'paused' : 'done'; pu.pace = 1;
     const proposals = (pm?.log || []).reduce((n, e) => n + (e.blocks || []).reduce((m, b) => m + (b.type === 'plan' && !b.dismissed ? b.tasks.filter(t => t.state === 'todo' && !t.approved).length : b.type === 'actions' ? b.items.filter(i => i.status === 'proposed').length : 0), 0), 0);
-    drawLabel(pu.label, 'PM', pm?.status === 'running' ? 'thinking…' : proposals ? `${proposals} proposal${proposals > 1 ? 's' : ''} for you` : pm?.status === 'paused' ? 'paused (usage limit)' : 'ready', proposals ? ST.waiting : '#a21caf');
+    drawLabel(pu.label, 'PM', pm?.status === 'running' ? 'thinking…' : proposals ? `${proposals} proposal${proposals > 1 ? 's' : ''} for you` : pm?.status === 'paused' ? 'paused (usage limit)' : 'ready', proposals ? ST.waiting : (S.dark ? '#e0a9f0' : '#a21caf'));
     pu.marker.visible = proposals > 0; if (proposals) drawMarker(pu.marker, '!', ST.waiting);
     // wall board
     const queued = (pm?.log || []).reduce((n, e) => n + (e.blocks || []).reduce((m, b) => m + (b.type === 'plan' && !b.dismissed ? b.tasks.filter(t => t.state === 'todo' && t.approved).length : 0), 0), 0);
     const counts = { running: 0, waiting: 0, done: 0, paused: 0 }; workers.forEach(w => { if (counts[w.agent.status] !== undefined) counts[w.agent.status]++; });
     const lim = st.plan?.status === 'rejected' ? `Claude limit — paused until ${hhmm(st.plan.resetsAt)}` : st.plan?.utilization != null ? `Claude plan ${Math.round(st.plan.utilization * (st.plan.utilization <= 1 ? 100 : 1))}% used` : '';
     drawLabel(S.board, `${counts.running} working · ${counts.waiting} need you · ${counts.done} finished${counts.paused ? ` · ${counts.paused} paused` : ''}`,
-      `${(st.merged || []).length} merged${queued ? ` · ${queued} queued` : ''} · max ${st.settings?.maxAgents || 2} at once${lim ? ' · ' + lim : ''}`, '#a21caf');
+      `${(st.merged || []).length} merged${queued ? ` · ${queued} queued` : ''} · max ${st.settings?.maxAgents || 2} at once${lim ? ' · ' + lim : ''}`, S.dark ? '#e0a9f0' : '#a21caf');
     // parcels already on the shelf (one per merge, up to 18)
     const want = Math.min(18, (st.merged || []).length), have = S.shelf.children.filter(c => c.userData.parcel).length;
     for (let i = have; i < want; i++) addShelfParcel(i);
@@ -229,8 +241,9 @@
     for (const pc of S.parcels) { pc.t = Math.min(1, pc.t + .012); pc.mesh.position.lerpVectors(pc.from, pc.to, pc.t); pc.mesh.position.y += Math.sin(pc.t * Math.PI) * 2; pc.mesh.rotation.y += .05; }
     S.parcels = S.parcels.filter(pc => { if (pc.t < 1) return true; S.scene.remove(pc.mesh); return false; });
     // camera: gentle sway, user rotation and zoom
-    const r = 12.5 / S.zoom, ang = S.rotY + Math.sin(t * .07) * .04;
-    S.camera.position.set(Math.sin(ang) * r, 6.2 / S.zoom + 1.2, Math.cos(ang) * r + 1.5); S.camera.lookAt(0, 1.1, -2.4);
+    const r = (S.fit || 12.5) / S.zoom, ang = S.rotY + Math.sin(t * .07) * .04;
+    const lift = (S.fit || 12.5) / 12.5; // a bigger team: higher and further back, so every desk and label fits
+    S.camera.position.set(Math.sin(ang) * r, 6.2 * lift / S.zoom + 1.2, Math.cos(ang) * r + 1.5 + (S.lookZ ?? -2.4) + 2.4); S.camera.lookAt(0, 1.1, S.lookZ ?? -2.4);
     S.renderer.render(S.scene, S.camera);
   }
 

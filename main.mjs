@@ -118,7 +118,7 @@ function openPreview(project, branch, dir, offline = false) {
   const pw = new BrowserWindow({ width: 1100, height: 780, title: `Preview: ${branch}`, icon: ICON, autoHideMenuBar: true,
     webPreferences: { partition: offline ? 'preview-offline' : 'preview', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
   previews.set(token, { project, branch, dir, win: pw });
-  lockNavigation(pw, url => url.startsWith(`preview://${token}/`));
+  lockNavigation(pw, url => url.startsWith(`preview://${token}/`), !offline); // an offline preview can't send anything out, not even by opening the browser
   pw.on('closed', () => previews.delete(token));
   pw.loadURL(`preview://${token}/`);
   toWindow({ type: 'toast', project, msg: `Opened the preview of ${branch}` });
@@ -135,10 +135,10 @@ function servePreview(req) {
 
 // ---------- window hardening ----------
 // A window may only show its own pages. Links to the web open in the normal browser; nothing opens inside the app.
-function lockNavigation(w, allowed) {
-  w.webContents.on('will-navigate', (e, url) => { if (!allowed(url)) { e.preventDefault(); openExternal(url); } });
+function lockNavigation(w, allowed, external = true) { // external=false: links to the web are blocked, never opened
+  w.webContents.on('will-navigate', (e, url) => { if (!allowed(url)) { e.preventDefault(); if (external) openExternal(url); } });
   w.webContents.on('will-redirect', (e, url) => { if (!allowed(url)) e.preventDefault(); });
-  w.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  w.webContents.setWindowOpenHandler(({ url }) => { if (external) openExternal(url); return { action: 'deny' }; });
   w.webContents.on('will-attach-webview', e => e.preventDefault());
 }
 const openExternal = url => { try { if (/^https?:$/.test(new URL(url).protocol)) shell.openExternal(url); } catch {} };
@@ -180,11 +180,14 @@ function healthy(part) {
 }
 // Returns true when the app is being replaced by an older good version (the caller then stops starting).
 function checkBoot() {
-  if (process.env.AGENT_HUB_SMOKE) return false; // health checks of new builds don't count as real starts
+  // Only the installed app counts starts (a dev copy run from the repo must never install anything), and health checks of new builds don't count.
+  if (process.env.AGENT_HUB_SMOKE || !app.isPackaged) return false;
   const d = bootDecision(readBoot(), app.getVersion(), listReleases(RELEASES()));
   bootRec = d.boot; writeBoot(bootRec);
   if (d.action !== 'rollback') return false;
   console.error(`Version ${app.getVersion()} failed to start properly ${d.boot.attempts - 1} times: rolling back to ${d.to.version}.`);
+  try { const bad = path.join(RELEASES(), app.getVersion()); if (fs.existsSync(bad)) fs.writeFileSync(path.join(bad, 'bad'), String(Date.now())); } catch {} // never chosen again
+  appendCrashLog({ kind: 'rollback', from: app.getVersion(), to: d.to.version, reason: 'failed to start ' + (d.boot.attempts - 1) + ' times' });
   runInstaller(d.to.installer); return true;
 }
 function runInstaller(file) {

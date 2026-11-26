@@ -10,10 +10,10 @@ import crypto from 'node:crypto';
 import { exec as execCb } from 'node:child_process';
 import { isSafeCommand, cmdAllowed, normCmd, canRemember, overBudget } from './lib.mjs';
 import { query, toolServer, isFake } from './core/engine.mjs';
-import { sandboxSpawner, runInSandbox, ensureSandbox, SANDBOX_NOTE } from './core/sandbox.mjs';
+import { sandboxSpawner, runInSandbox, ensureSandbox, listSymlinks, SANDBOX_NOTE } from './core/sandbox.mjs';
 import { writeAtomic, readJson, AppendLog } from './core/store.mjs';
 import { classifyError, kindOfSdkError, limitFromEvent, resetFromText, retryDelay } from './core/limits.mjs';
-import { validatePlan, validateActions, BRANCH_RE } from './core/plan.mjs';
+import { validatePlan, validateActions, BRANCH_RE, branchProblem } from './core/plan.mjs';
 import { pmTools, PM_TOOL_NAMES } from './core/pmtools.mjs';
 import { scanSecrets, riskyChanges, findingsKey } from './core/gate.mjs';
 import { isSelfRepo } from './core/release.mjs';
@@ -32,8 +32,19 @@ const REPO = path.resolve(process.argv[2] || '.');
 const WT_ROOT = path.join(path.dirname(REPO), path.basename(REPO) + '-worktrees');
 const CLAUDE_BIN = process.env.CLAUDE_BIN || undefined; // optional override
 
+// Every git command the app runs. In a worktree, the ".git" pointer file must still point at this repository's own
+// worktree folder: an agent that rewrote it could make the host's git use a config it controls and run commands.
+// core.fsmonitor (a config setting that runs a program on every status) is always off.
+const gitPointerOk = cwd => {
+  if (path.resolve(cwd).toLowerCase() === path.resolve(REPO).toLowerCase()) return true;
+  let t; try { t = fs.readFileSync(path.join(cwd, '.git'), 'utf8').trim(); } catch { return !fs.existsSync(path.join(cwd, '.git')) ? true : false; }
+  const m = /^gitdir:\s*(.+)$/.exec(t); if (!m) return false;
+  const target = path.resolve(cwd, m[1]).toLowerCase(), mine = path.join(path.resolve(REPO), '.git', 'worktrees').toLowerCase() + path.sep;
+  return target.startsWith(mine);
+};
 const git = async (args, cwd = REPO) => {
-  const { stdout } = await run('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+  if (!gitPointerOk(cwd)) { const e = new Error(`Refused to run git in ${cwd}: its .git pointer was changed to point outside this repository (possible tampering by an agent).`); try { events.add({ kind: 'tamper', dir: cwd }); notify('⚠ ' + e.message, true); } catch {} throw e; }
+  const { stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, maxBuffer: 64 * 1024 * 1024 });
   return stdout.trim();
 };
 
@@ -48,15 +59,32 @@ const SET_FILE = () => PM_FILE.replace(/pm-([0-9a-f]+)\.json$/, 'settings-$1.jso
 // maxAgents: how many workers may run at once (Claude Pro shares one usage allowance across all of them).
 // model*: Claude model per role ('sonnet' | 'opus' | 'haiku').
 const MODELS = ['sonnet', 'opus', 'haiku'];
-const settings = { autoResume: true, autoMerge: false, autoFix: true, autopilot: true, testCmd: '', budget: 0, allow: [], level: 'normal', askEdits: true, requireReview: false, taskMinutes: 90, taskTokens: 0, taskTurns: 0, sandbox: false, maxAgents: 2, modelPm: 'sonnet', modelBuilder: 'sonnet', modelReviewer: 'sonnet' };
+const settings = { mainBranch: '', autoResume: true, autoMerge: false, autoFix: true, autopilot: true, testCmd: '', budget: 0, allow: [], level: 'normal', askEdits: true, requireReview: false, taskMinutes: 90, taskTokens: 0, taskTurns: 0, sandbox: false, maxAgents: 2, modelPm: 'sonnet', modelBuilder: 'sonnet', modelReviewer: 'sonnet' };
+// The project's sensitivity level is also kept inside the repository's own .git folder (never committed), so it moves
+// with the repository. Fail closed: if either says "sensitive", or the settings file can't be read, the project is
+// treated as sensitive and the boss is told.
+let GIT_COMMON = path.join(REPO, '.git'), settingsWarning = '';
+const LEVEL_FILE = () => path.join(GIT_COMMON, 'agent-hub-level.json');
+function readLevelMarker() {
+  if (!fs.existsSync(LEVEL_FILE())) return '';
+  try { return JSON.parse(fs.readFileSync(LEVEL_FILE(), 'utf8')).level === 'normal' ? 'normal' : 'sensitive'; } catch { return 'sensitive'; }
+}
+function writeLevelMarker() { try { writeAtomic(LEVEL_FILE(), JSON.stringify({ level: settings.level, at: Date.now() })); } catch (e) { console.error('level marker:', e.message); } }
 function loadSettings() {
+  let corrupt = false;
+  if (fs.existsSync(SET_FILE())) { try { JSON.parse(fs.readFileSync(SET_FILE(), 'utf8')); } catch { corrupt = true; } }
   const d = readJson(SET_FILE(), {});
   settings.autoResume = d.autoResume !== false; settings.autoMerge = !!d.autoMerge; settings.autoFix = d.autoFix !== false; settings.autopilot = d.autopilot !== false;
   settings.testCmd = typeof d.testCmd === 'string' ? d.testCmd.slice(0, 300) : ''; settings.budget = Math.max(0, Number(d.budget) || 0);
   settings.allow = Array.isArray(d.allow) ? d.allow.filter(x => typeof x === 'string').slice(0, 100) : [];
   settings.maxAgents = Math.min(8, Math.max(1, Number(d.maxAgents) || 2));
   settings.sandbox = !!d.sandbox;
-  settings.level = d.level === 'sensitive' ? 'sensitive' : 'normal'; settings.askEdits = d.askEdits !== false; settings.requireReview = !!d.requireReview;
+  const marker = readLevelMarker();
+  settings.level = d.level === 'sensitive' || marker === 'sensitive' || corrupt ? 'sensitive' : 'normal'; settings.askEdits = d.askEdits !== false;
+  if (corrupt) settingsWarning = 'This project\'s settings file could not be read, so it was started as a SENSITIVE project to be safe (the damaged file was kept aside). Check Settings and change the level back if you are sure.';
+  else if (marker === 'sensitive' && d.level !== 'sensitive') settingsWarning = 'This repository is marked sensitive (the mark lives in its .git folder), so it was started as a sensitive project.';
+  if (settings.level === 'sensitive' && marker !== 'sensitive') writeLevelMarker();
+  if (typeof d.mainBranch === 'string') settings.mainBranch = d.mainBranch; settings.requireReview = !!d.requireReview;
   for (const k of ['taskMinutes', 'taskTokens', 'taskTurns']) if (d[k] !== undefined) settings[k] = Math.max(0, Math.round(Number(d[k]) || 0));
   for (const k of ['modelPm', 'modelBuilder', 'modelReviewer']) if (MODELS.includes(d[k])) settings[k] = d[k];
   if (Array.isArray(d.tokHist)) tokHist = d.tokHist.filter(x => x && x.t && x.v >= 0);
@@ -69,6 +97,26 @@ function addGone(a) { const g = gone.claude ||= { tok: 0, busy: 0, turns: 0, cal
 const goneTokens = () => Object.values(gone).reduce((n, g) => n + g.tok, 0);
 const tokOf = a => (a.tok?.i || 0) + (a.tok?.o || 0);
 const totalTokens = () => [...agents.values()].reduce((n, a) => n + tokOf(a), 0) + tokOf(pm || {}) + goneTokens();
+// Worktree folders: the branch name made safe for a folder, plus a short hash of the exact name, so "a/b" and "a-b"
+// (or names differing only in capitals) can never share a folder. Older worktrees are found through git itself.
+const wtDirFor = branch => path.join(WT_ROOT, branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 40) + '-' + crypto.createHash('sha1').update(branch).digest('hex').slice(0, 6));
+async function worktreeOf(branch) {
+  const raw = await git(['worktree', 'list', '--porcelain']).catch(() => '');
+  for (const b of raw.split('\n\n')) { const w = /^worktree (.+)$/m.exec(b), r = /^branch refs\/heads\/(.+)$/m.exec(b); if (w && r && r[1] === branch) return path.resolve(w[1]); }
+  return '';
+}
+
+// Which branch is "main": the one remembered for this project, else main or master, else what is checked out.
+async function detectMain(stored) {
+  const has = async b => !!(await git(['rev-parse', '--verify', '--quiet', `refs/heads/${b}`]).catch(() => ''));
+  if (stored && await has(stored)) return stored;
+  for (const b of ['main', 'master']) if (await has(b)) return b;
+  const head = await git(['symbolic-ref', '--short', 'HEAD']).catch(() => '');
+  if (head && await has(head)) return head;
+  const any = await git(['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '');
+  throw new Error(any ? `${REPO} is in "detached HEAD" state and has no main or master branch. Check out your main branch (git switch <branch>), then start the project again.` : `${REPO} has no commits yet. Run: git add -A && git commit -m init`);
+}
+
 // Branches already merged through this app that still have a branch or worktree lying around.
 async function staleBranches(merged, branches) {
   const out = [];
@@ -124,7 +172,7 @@ async function readState() {
   for (const w of worktrees) w.merged = stale.includes(w.br);
   const use = a => ({ name: a.pm ? 'PM' : a.branch, h: a.h, tok: tokOf(a), cached: a.tok?.c || 0, turns: a.turns || 0, busy: a.busy || 0, calls: a.calls || 0, status: a.status, since: (a.status === 'running' || a.status === 'waiting') ? a.since || 0 : 0 });
   const usage = { total: totalTokens(), hist: tokHist.slice(-200), gone, items: [...[...agents.values()].filter(a => !a.pm).map(use), ...(pm ? [use(pm)] : [])] };
-  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings, plan: { ...plan }, working: workingCount(), sandbox: { on: sandboxOn(), signedIn: !!SANDBOX_TOKEN }, self: SELF };
+  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings, settingsWarning, plan: { ...plan }, working: workingCount(), sandbox: { on: sandboxOn(), signedIn: !!SANDBOX_TOKEN }, self: SELF };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, role: a.role || (a.pm ? 'pm' : 'builder'), model: a.model || '', beat: a.beat || 0, stalled: !!a.stallNoted, pauseUntil: a.pauseUntil || 0, taskUnknown: !!a.taskUnknown, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
   prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12),
@@ -200,18 +248,39 @@ function resumePaused() {
   broadcast();
 }
 
+// Commit everything in an agent's worktree. Links (symlinks) made inside the Linux sandbox can't be read on Windows,
+// which makes "git add" fail: those links are listed from inside the sandbox, kept out of git (in the repository's local
+// exclude list, never committed) and everything else is saved. The boss is told which links were left out.
+async function saveWork(a, message) {
+  if (!(await git(['status', '--porcelain'], a.dir)).length) return;
+  try { await git(['add', '-A'], a.dir); }
+  catch (e) {
+    if (!sandboxOn() || isFake || !/function not implemented|unable to index|adding files failed|lstat|readlink|symlink|invalid argument/i.test(String(e.message))) throw e;
+    const links = await listSymlinks(a.dir).catch(() => []);
+    if (!links.length) throw e;
+    excludeLinks(links);
+    addLog(a, `Left ${links.length} link(s) made in the sandbox out of the commit (Windows can't read them): ${links.slice(0, 8).join(', ')}${links.length > 8 ? '…' : ''}`, 'note');
+    await git(['add', '-A'], a.dir);
+  }
+  await git(['-c', 'user.name=Claude Agent', '-c', 'user.email=agent@local', 'commit', '-m', message], a.dir);
+}
+function excludeLinks(links) {
+  const f = path.join(GIT_COMMON, 'info', 'exclude'), mark = '# Agent Hub: links made in the sandbox (Windows cannot read them)';
+  let cur = ''; try { cur = fs.readFileSync(f, 'utf8'); } catch {}
+  const have = new Set(cur.split(/\r?\n/)), add = links.map(l => '/' + l.replace(/^\.\//, '')).filter(l => !have.has(l));
+  if (!add.length) return;
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.appendFileSync(f, `${cur && !cur.endsWith('\n') ? '\n' : ''}${cur.includes(mark) ? '' : mark + '\n'}${add.join('\n')}\n`);
+}
+
 // Add the time since this agent began its current turn to its total working time.
 function addBusy(a) { if (a.since) { a.busy = (a.busy || 0) + Math.max(0, Date.now() - a.since); a.since = 0; } }
 async function finishTurn(a) {
   // SAFETY: the PM works in the main folder and is read-only — it must never auto-commit anything.
   if (a.pm) { a.turns = (a.turns || 0) + 1; addBusy(a); if (a.inbox.length) a.since = Date.now(); a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Ready'; broadcast(); return; }
   for (const s of a.subs || []) if (s.status === 'running') { s.status = 'done'; s.endedAt ||= Date.now(); } // helpers can't outlive the turn
-  try { // commit leftover work so it shows on the graph
-    if ((await git(['status', '--porcelain'], a.dir)).length) {
-      await git(['add', '-A'], a.dir);
-      await git(['-c', 'user.name=Claude Agent', '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`], a.dir);
-    }
-  } catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); }
+  try { await saveWork(a, `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`); } // commit leftover work so it shows on the graph
+  catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); notify(`✗ ${a.branch}: its work could not be saved — ${String(e.message).split('\n')[0].slice(0, 160)}`, true); }
   a.turns = (a.turns || 0) + 1; addBusy(a);
   a.retries = 0; a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; if (a.inbox.length) a.since = Date.now(); broadcast();
   if (settings.autoFix && settings.testCmd && a.status === 'done' && testRes.get(a.branch)?.status === 'fail') setTimeout(() => runTests(a.branch).catch(() => {}), 800); // re-check a fix
@@ -247,7 +316,7 @@ async function branchInfo(branch) {
   const [behind, ahead] = isMain ? [0, 0]
     : (await git(['rev-list', '--left-right', '--count', `${MAIN}...${branch}`])).split(/\s+/).map(Number);
   const a = agents.get(branch);
-  const dir = isMain ? REPO : (a?.dir || path.join(WT_ROOT, branch.replace(/[\\/]/g, '-')));
+  const dir = isMain ? REPO : (a?.dir || await worktreeOf(branch) || wtDirFor(branch));
   const hasWt = fs.existsSync(dir);
   const uncommitted = hasWt ? lines(await git(['status', '--porcelain'], dir).catch(() => '')).length : 0;
   const working = !!a && (a.status === 'running' || a.status === 'waiting');
@@ -444,7 +513,7 @@ async function runClaude(a) {
       // The PM can only read, plus its own proposal tools: only these exist for it, and anything else is denied outright.
       ...(a.pm ? { tools: PM_TOOLS, systemPrompt: pmPrompt(), mcpServers: { hub: pmToolServer() } } : {}),
       canUseTool: a.pm
-        ? async (tool, input) => PM_TOOL_NAMES.includes(tool) || (PM_TOOLS.includes(tool) && inside(readPath(input), [REPO, WT_ROOT])) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: PM_TOOLS.includes(tool) ? 'The PM may only read inside the project and its worktrees.' : 'The PM is read-only.' }
+        ? async (tool, input) => PM_TOOL_NAMES.includes(tool) || (PM_TOOLS.includes(tool) && readsInside(input, [REPO, WT_ROOT], REPO)) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: PM_TOOLS.includes(tool) ? 'The PM may only read inside the project and its worktrees.' : 'The PM is read-only.' }
         : async (tool, input, opts) => {
           // Starting a helper is harmless; whatever the helper then does still comes through here and asks you as usual.
           if (tool === 'Agent' || tool === 'Task') return { behavior: 'allow', updatedInput: input };
@@ -460,6 +529,8 @@ async function runClaude(a) {
   for await (const m of q) {
     if (a.ctl.signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); // stopped or paused: ignore anything still arriving
     a.beat = Date.now(); a.stallNoted = false; // heartbeat: anything from Claude means it is alive
+    // a tool (e.g. a long command) is running when Claude asked for one and its result hasn't come back yet
+    if (m.type === 'assistant' && (m.message?.content || []).some(c => c.type === 'tool_use')) a.toolPending = Date.now(); else if (m.type === 'user' || m.type === 'result') a.toolPending = 0;
     if (m.type === 'rate_limit_event') { // Claude's plan usage (Pro): show it, and pause everything when it is used up
       const l = limitFromEvent(m.rate_limit_info);
       if (l) { plan = { utilization: l.utilization, type: l.type, resetsAt: l.resetsAt, status: l.blocked ? 'rejected' : l.warning ? 'warning' : 'allowed', at: Date.now() }; if (l.blocked) throw new LimitError(l.resetsAt); }
@@ -492,7 +563,7 @@ async function runClaude(a) {
         else if (c.type === 'tool_use') { a.task = toolLabel(c.name, c.input || {}); addLog(a, a.task, 'tool'); }
         else if (c.type === 'text' && c.text.trim()) {
           a.task = c.text.replace(/\s+/g, ' ').trim().slice(0, 60);
-          if (a.pm) ingestPmText(a, c.text.trim()); else addLog(a, c.text.trim(), 'text');
+          if (a.pm) await ingestPmText(a, c.text.trim()); else addLog(a, c.text.trim(), 'text');
         }
       }
       broadcast();
@@ -513,17 +584,20 @@ async function runClaude(a) {
 
 async function startAgent(branch, prompt, from, opts = {}) {
   if (agents.has(branch)) throw new Error(`Agent already exists on ${branch}`);
-  if (!BRANCH_RE.test(branch) || branch === MAIN || branch.startsWith('-') || branch.includes('..')) throw new Error('That is not a usable branch name');
+  const bad = branchProblem(branch, MAIN); if (bad) throw new Error(bad);
+  const same = lines(await git(['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).find(b => b !== branch && b.toLowerCase() === branch.toLowerCase());
+  if (same) throw new Error(`A branch called "${same}" already exists; on Windows names that differ only in capitals collide. Pick another name.`);
   if (!prompt) throw new Error('Give the agent a task');
   checkBudget(); checkStartable();
   if (workingCount() >= settings.maxAgents) throw new Error(`${workingCount()} agents are already working (the limit is ${settings.maxAgents}, set in Settings). Wait for one to finish, or raise the limit.`);
   if (from && !/^[0-9a-f]{7,40}$/i.test(from)) throw new Error('Invalid starting commit');
-  const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
+  const dir = wtDirFor(branch);
   fs.mkdirSync(WT_ROOT, { recursive: true });
   const role = opts.role === 'qa' ? 'qa' : 'builder', model = MODELS.includes(opts.model) ? opts.model : '';
   saveTask(branch, { prompt, role, model, createdAt: Date.now() }); // on disk before anything runs
   const exists = (await git(['branch', '--list', branch])).length > 0;
-  await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, from || MAIN]);
+  try { await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, from || MAIN]); }
+  catch (e) { dropTask(branch); throw new Error(`Couldn't create the worktree for "${branch}": ${String(e.stderr || e.message).replace(/^Command failed:[^\n]*\n?/, '').trim().split('\n').pop().slice(0, 200)}`); }
   const a = mkAgent({ name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, role, model, h: 'claude', log: [], ctl: new AbortController() });
   mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt); a.since = Date.now();
   agents.set(branch, a); events.add({ kind: 'start', agent: branch, role, model: model || settings.modelBuilder });
@@ -576,6 +650,8 @@ const isTestPath = p => /(^|[\\/])(tests?|__tests__|spec|specs)[\\/]|[._-](test|
 const sensitive = () => settings.level === 'sensitive';
 function workerPermissionMode(a) { return a.role === 'qa' || (sensitive() && settings.askEdits) ? 'default' : 'acceptEdits'; }
 function roleRule(a, tool, input) {
+  const p = String(input?.file_path || input?.notebook_path || '');
+  if (EDIT_TOOLS.has(tool) && /(^|[\\/])\.git([\\/]|$)/i.test(p)) return 'Files under .git belong to git and Agent Hub; they may not be edited.';
   if (a.role === 'qa' && EDIT_TOOLS.has(tool) && !isTestPath(input?.file_path || input?.notebook_path))
     return 'You are the QA worker: you may only create or change test files (in a test/tests folder, or named *.test.* / *.spec.*). Write the tests from the spec; do not change the implementation.';
   return '';
@@ -603,6 +679,10 @@ async function sandboxReady() {
 // Read-only agents on the host (the PM, and reviewers without the sandbox) may only look inside the project and its worktrees.
 const inside = (p, roots) => { if (!p) return true; const f = path.resolve(String(p)).toLowerCase(); return roots.some(r => { const rr = path.resolve(r).toLowerCase(); return f === rr || f.startsWith(rr + path.sep); }); };
 const readPath = input => input?.file_path || input?.path || input?.notebook_path || '';
+// The part of a glob pattern before the first wildcard, resolved against its search folder (or the working folder).
+const globBase = (pattern, base) => { const p = String(pattern || ''); if (!p) return ''; const fixed = p.split(/[*?[{]/)[0]; return path.resolve(base, fixed || '.'); };
+const readsInside = (input, roots, cwd) => [input?.file_path, input?.path, input?.notebook_path, input?.pattern ? globBase(input.pattern, input?.path ? path.resolve(cwd, input.path) : cwd) : '', input?.glob ? globBase(input.glob, input?.path ? path.resolve(cwd, input.path) : cwd) : '']
+  .filter(Boolean).every(p => inside(path.resolve(cwd, p), roots));
 
 // Heartbeat watchdog: a working agent that has said nothing for 15 minutes is reported once as possibly stuck.
 // Per-task budgets: a worker that goes over its time, token or turn budget is stopped (its work is kept) and the PM is told.
@@ -620,8 +700,9 @@ setInterval(() => {
   }
 }, 15 * 1000).unref();
 setInterval(() => {
-  for (const a of agents.values()) if (a.status === 'running' && !a.stallNoted && Date.now() - (a.beat || 0) > 15 * 60 * 1000) {
-    a.stallNoted = true; addLog(a, 'No activity for 15 minutes — it may be stuck.', 'note'); pmEvent(a, 'looks stuck', 'no activity for 15 minutes'); broadcast();
+  for (const a of agents.values()) if (a.status === 'running' && !a.stallNoted && Date.now() - (a.beat || 0) > (a.toolPending ? 60 : 15) * 60 * 1000) {
+    const why = a.toolPending ? 'a command has been running for over an hour without finishing' : 'no activity for 15 minutes';
+    a.stallNoted = true; addLog(a, `It may be stuck: ${why}.`, 'note'); pmEvent(a, 'looks stuck', why); broadcast();
   }
 }, 60 * 1000).unref();
 
@@ -657,6 +738,7 @@ function sendToAgent(branch, raw) {
   if (!text) return;
   if (a.status === 'idle') throw new Error(`${a.name} has stopped — resume it first`);
   if (a.status === 'paused') throw new Error(`${a.name} is paused until the Claude usage limit resets — it resumes by itself`);
+  if (a.status === 'done' && workingCount() >= settings.maxAgents) throw new Error(`${workingCount()} agents are already working (the limit is ${settings.maxAgents}). Send this when one finishes, or raise the limit in Settings.`);
   checkBudget();
   if (a.req) pending.get(a.req.id)?.(false); // replying instead of approving = deny, then redirect
   a.lastPrompt = text; addLog(a, text, 'user');
@@ -707,7 +789,7 @@ async function claudeReadOnly(dir, prompt, ctl) {
     cwd: dir, tools: PM_TOOLS, abortController: ctl, permissionMode: 'default', model: settings.modelReviewer, ...engineExtras({ reviewer: true, dir }),
     systemPrompt: 'You are a careful, concise code reviewer. You can only read files; you cannot modify anything.',
     ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
-    canUseTool: async (tool, input) => PM_TOOLS.includes(tool) && (sandboxOn() || inside(readPath(input), [dir])) ? /* in the sandbox only the branch is mounted (read-only) */ { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Reviewers are read-only and may only read the branch being reviewed.' },
+    canUseTool: async (tool, input) => PM_TOOLS.includes(tool) && (sandboxOn() || readsInside(input, [dir], dir)) ? /* in the sandbox only the branch is mounted (read-only) */ { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Reviewers are read-only and may only read the branch being reviewed.' },
   } });
   for await (const m of q) {
     if (m.type === 'assistant') { for (const c of m.message?.content || []) { if (c.type === 'text') text += c.text + '\n'; } }
@@ -751,7 +833,7 @@ async function startReview(branch, reviewer) {
     } catch (e) { rv.status = 'error'; rv.error = ctl.signal.aborted ? 'The review took too long and was stopped.' : String(e.message).slice(0, 200); }
     finally {
       clearTimeout(timeout); broadcast();
-      if (rv.status === 'done' && settings.autoFix && a.status === 'done' && (a.autoFixes || 0) < 2) {
+      if (rv.status === 'done' && settings.autoFix && a.status === 'done' && !a.halted && workingCount() < settings.maxAgents && (a.autoFixes || 0) < 2) {
         const open = rv.comments.filter(c => c.status === 'open' && c.sev === 'issue');
         if (open.length) { try { a.autoFixes = (a.autoFixes || 0) + 1; reviewComments(a.branch, 'send', open.map(c => c.id)); addLog(a, `The review found ${open.length} issue(s) — sent to the agent automatically.`, 'note'); notify(`🔧 ${a.branch}: sent ${open.length} review issue(s) to the agent to fix`); } catch {} }
       }
@@ -989,15 +1071,21 @@ async function flushEvents() {
 
 // The PM's chat text. Proposals normally come through its tools; if it still writes a ```plan or ```actions
 // block, it is checked the same way and any problem is shown instead of silently dropped.
-function ingestPmText(a, text) {
-  const blocks = [];
-  const clean = text.replace(/```(plan|actions)[ \t]*\r?\n([\s\S]*?)```/g, (m, kind, body) => {
-    let d; try { d = JSON.parse(body); } catch { return `(the PM sent a malformed ${kind} — ask it to propose it again)`; }
-    const r = kind === 'plan' ? validatePlan(d, { main: MAIN }) : validateActions(d, { agentOf: b => agents.get(b) });
-    if (r.block) blocks.push(r.block);
-    return r.errors.length ? `(problems in that ${kind}: ${r.errors.join(' ')})` : '';
-  }).trim();
-  a.log.push({ id: ++LOGSEQ, t: Date.now(), kind: 'text', text: clean, ...(blocks.length ? { blocks } : {}) });
+// Exactly the same checks as the tools (existing branches, autopilot merges, …): the blocks go through pmProposePlan /
+// pmProposeActions, which put what passes in front of the boss as separate entries.
+async function ingestPmText(a, text) {
+  const found = [];
+  text.replace(/```(plan|actions)[ \t]*\r?\n([\s\S]*?)```/g, (m, kind, body) => { found.push({ m, kind, body }); return m; });
+  let clean = text;
+  for (const f of found) {
+    let note = '';
+    let d; try { d = JSON.parse(f.body); } catch { d = null; }
+    if (!d) note = `(the PM sent a malformed ${f.kind} — ask it to propose it again)`;
+    else { const r = await (f.kind === 'plan' ? pmProposePlan(d) : pmProposeActions(d)); if (r.isError || /Problems/.test(r.text)) note = `(${r.text.replace(/\s+/g, ' ').slice(0, 400)})`; }
+    clean = clean.replace(f.m, () => note);
+  }
+  clean = clean.trim();
+  if (clean) a.log.push({ id: ++LOGSEQ, t: Date.now(), kind: 'text', text: clean });
 }
 
 // Where is each planned task right now?
@@ -1026,7 +1114,7 @@ async function tickAutoMerge() {
       const size = ch.files.reduce((n, f) => n + f.add + f.del, 0);
       if (ch.files.length > AUTO_MAX_FILES || size > AUTO_MAX_LINES) continue; // too big to skip a human look
       a.autoTried = true;
-      try { await action({ type: 'merge', branch: b }); pmEvent(a, 'was merged automatically', `approved by ${rv.reviewer}, ${ch.files.length} file(s), ${size} changed lines`); }
+      try { await action({ type: 'merge', branch: b, by: 'autopilot' }); pmEvent(a, 'was merged automatically', `approved by ${rv.reviewer}, ${ch.files.length} file(s), ${size} changed lines`); }
       catch (e) { addLog(a, 'Auto-merge failed: ' + e.message, 'note'); }
     }
   } finally { autoMerging = false; }
@@ -1061,7 +1149,7 @@ async function tickMergeQueue() {
       }
       if (!i.reason) { // all clear: merge it
         mergeQueue.delete(b);
-        try { await action({ type: 'merge', branch: b }); pmEvent(a, 'was merged automatically by autopilot', ''); }
+        try { await action({ type: 'merge', branch: b, by: 'autopilot' }); pmEvent(a, 'was merged automatically by autopilot', ''); }
         catch (e) { notify(`✗ ${b}: ${e.message}`, true); }
         continue;
       }
@@ -1076,12 +1164,12 @@ async function tickMergeQueue() {
       const open = a.review?.status === 'done' ? a.review.comments.filter(c => c.status === 'open' && c.sev === 'issue') : [];
       if (open.length) {
         if ((a.autoFixes || 0) >= 2) { giveUp(b, a, 'review issues are still open after 2 fix attempts'); continue; }
-        if (a.status === 'done' && once('issues' + tip)) { try { a.autoFixes = (a.autoFixes || 0) + 1; reviewComments(b, 'send', open.map(c => c.id)); addLog(a, `Autopilot sent ${open.length} review issue(s) to the agent to fix.`, 'note'); } catch (e) { giveUp(b, a, e.message); continue; } }
+        if (a.status === 'done' && workingCount() < settings.maxAgents && once('issues' + tip)) { try { a.autoFixes = (a.autoFixes || 0) + 1; reviewComments(b, 'send', open.map(c => c.id)); addLog(a, `Autopilot sent ${open.length} review issue(s) to the agent to fix.`, 'note'); } catch (e) { giveUp(b, a, e.message); continue; } }
         q.note = 'agent is fixing the review issues'; continue;
       }
       if (i.conflicts?.length) {
         if (q.conflictTries >= 2) { giveUp(b, a, `still conflicts with ${MAIN} in ${i.conflicts.slice(0, 3).join(', ')}`); continue; }
-        if (a.status === 'done' && once('conf' + tip + mainSha)) {
+        if (a.status === 'done' && workingCount() < settings.maxAgents && once('conf' + tip + mainSha)) {
           q.conflictTries++;
           try {
             if (sandboxOn()) { // the host runs the merge; the agent (which has no git in the sandbox) resolves the conflict markers
@@ -1106,7 +1194,7 @@ async function tickMergeQueue() {
             continue;
           }
           if ((a.autoFixes || 0) >= 2) { giveUp(b, a, 'the tests still fail after 2 fix attempts'); continue; }
-          if (a.status === 'done' && once('fix' + tip)) autoFixTests(b, t);
+          if (a.status === 'done' && workingCount() < settings.maxAgents && once('fix' + tip)) autoFixTests(b, t);
           q.note = 'agent is fixing the failing tests'; continue;
         }
       }
@@ -1176,6 +1264,7 @@ async function runTests(branch, wait = false) {
   const dropTmp = async () => { if (tmp) { await git(['worktree', 'remove', '--force', tmp]).catch(() => {}); tmp = null; } };
   const finish = async (err, so, se, killed) => {
     await dropTmp();
+    if (rec.cancelled) { rec.status = 'fail'; rec.code = 1; rec.out = tailText(so || '') + '\n[stopped by "Stop all"]'; rec.at = Date.now(); broadcast(); done(); return; }
     rec.out = tailText((so || '') + (se ? '\n' + se : '')) + (killed ? '\n[stopped: took longer than 3 minutes]' : '');
     rec.code = err ? (typeof err.code === 'number' ? err.code : 1) : 0; rec.status = err ? 'fail' : 'pass'; rec.at = Date.now();
     notify(err ? `✗ Tests failed on ${branch}` : `✓ Tests passed on ${branch}${rec.withMain ? ` (together with latest ${MAIN})` : ''}`, !!err);
@@ -1183,7 +1272,7 @@ async function runTests(branch, wait = false) {
     broadcast(); done();
   };
   if (i.behind > 0) { // main has moved on: test the combination, in a throwaway checkout
-    tmp = path.join(WT_ROOT, '.test-' + branch.replace(/[\\/]/g, '-'));
+    tmp = path.join(WT_ROOT, '.test-' + path.basename(wtDirFor(branch)));
     try {
       await git(['worktree', 'remove', '--force', tmp]).catch(() => {});
       await git(['worktree', 'add', '--detach', tmp, branch]);
@@ -1192,10 +1281,13 @@ async function runTests(branch, wait = false) {
     } catch (e) { await finish(Object.assign(new Error('merge'), { code: 1 }), `Could not combine this branch with the latest ${MAIN} to test it: ${String(e.message).split('\n')[0]}`, '', false); if (wait) await finished; return; }
   }
   if (sandboxOn() && !isFake) { // in a fresh container with no network: the code under test can't touch the host
-    ensureSandbox(m => notify(m)).then(() => runInSandbox(cwd, settings.testCmd, 180000))
+    ensureSandbox(m => notify(m)).then(() => runInSandbox(cwd, settings.testCmd, 180000, kill => { rec.kill = kill; }))
       .then(r => finish(r.code ? Object.assign(new Error('fail'), { code: r.code, killed: r.killed }) : null, r.out, '', r.killed))
       .catch(e => finish(Object.assign(new Error('sandbox'), { code: 1 }), 'The sandbox could not run the tests: ' + e.message, '', false));
-  } else execCb(settings.testCmd, { cwd, timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, so, se) => { finish(err, so, se, !!err?.killed); });
+  } else {
+    const child = execCb(settings.testCmd, { cwd, timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, so, se) => { finish(err, so, se, !!err?.killed); });
+    rec.kill = () => { try { process.platform === 'win32' ? execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], () => {}) : child.kill(); } catch {} };
+  }
   if (wait) await finished;
 }
 
@@ -1215,7 +1307,7 @@ async function findDependency(branch, out) {
 
 // A failing test is the agent's job first: send it the output and let it investigate and fix (twice at most), then tell the PM.
 async function autoFixTests(branch, rec) {
-  const a = agents.get(branch); if (!a) return;
+  const a = agents.get(branch); if (!a || a.halted || rec.cancelled) return;
   const dep = await findDependency(branch, rec.out).catch(() => null);
   if (dep) { // not the agent's bug: the code it needs is on another branch that is not merged yet
     addLog(a, `The tests need "${dep.file}", which lives on ${dep.branch} and is not merged into ${MAIN} yet. Merge ${dep.branch} first, then run the tests again.`, 'note');
@@ -1293,7 +1385,8 @@ async function action(msg) {
     }
     case 'start': return startAgent(String(msg.branch || '').trim(), String(msg.prompt || '').trim(), msg.from, { role: msg.role, model: msg.model });
     case 'resolve': { const f = pending.get(msg.id); if (f) { const ag = [...agents.values()].find(x => x.req?.id === msg.id); events.add({ kind: 'approval', agent: ag?.branch || '', action: ag?.req?.text || '', allowed: !!msg.allow, by: msg.via || 'desktop' }); f(!!msg.allow); } return; }
-    case 'send': if (msg.by === 'remote') events.add({ kind: 'remote', action: 'message', to: branch, text: String(msg.text || '').slice(0, 200) });
+    case 'send': { const ag = agents.get(branch); if (ag) ag.halted = false; }
+      if (msg.by === 'remote') events.add({ kind: 'remote', action: 'message', to: branch, text: String(msg.text || '').slice(0, 200) });
       return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
     case 'stop_all': return stopAll(msg.by || 'desktop');
     case 'gate_ack': { // the boss confirms findings on the Changes tab
@@ -1304,7 +1397,7 @@ async function action(msg) {
     }
     case 'audit': return out({ type: 'audit', items: events.tail(Math.min(2000, Number(msg.n) || 500)) });
     case 'stop': { const t = branch === '@pm' ? pm : agents.get(branch); if (t) { if (msg.by === 'remote') t.stopWhy = 'Stopped from the phone'; events.add({ kind: 'stop', agent: branch, by: msg.by || 'desktop' }); t.ctl.abort(); } return; }
-    case 'resume': return resumeAgent(branch, msg.text);
+    case 'resume': { const ag = agents.get(branch); if (ag) ag.halted = false; return resumeAgent(branch, msg.text); }
     case 'review_fixed': return reviewComments(branch, 'fixed', msg.ids ?? 'all');
     case 'review': return startReview(branch, msg.reviewer);
     case 'review_send': return reviewComments(branch, 'send', msg.ids ?? 'all');
@@ -1347,6 +1440,7 @@ async function action(msg) {
       return notify(`✓ git commit -m "${m}"`);
     }
     case 'merge': {
+      { const ag = agents.get(branch); if (ag && msg.by !== 'autopilot') ag.halted = false; } // the boss pressed Merge: automation may continue
       // With a test gate, Merge runs the tests first if nobody has yet, then merges only if they pass.
       if (settings.testCmd) {
         const i = await branchInfo(branch);
@@ -1380,9 +1474,10 @@ async function action(msg) {
       await git(args); return notify(`✓ git ${args.join(' ')}`);
     }
     case 'set_setting': {
+      if (msg.key === 'autoMerge' && msg.value && sensitive()) throw new Error('A sensitive project never merges by itself, so auto-merge stays off.');
       if (msg.key === 'autoResume' || msg.key === 'autoMerge' || msg.key === 'autoFix' || msg.key === 'autopilot') { settings[msg.key] = !!msg.value; if (msg.key === 'autopilot' && settings.autopilot) for (const [b, ag] of agents) if (!ag.pm && ag.status === 'done') queueMerge(b, 'checking…'); }
       else if (msg.key === 'testCmd') { settings.testCmd = String(msg.value || '').trim().slice(0, 300); testRes.clear(); }
-      else if (msg.key === 'level') { if (!['normal', 'sensitive'].includes(msg.value)) throw new Error('Unknown level'); settings.level = msg.value; events.add({ kind: 'setting', key: 'level', value: settings.level, by: msg.by || 'desktop' }); if (sensitive()) settings.autoMerge = false; }
+      else if (msg.key === 'level') { if (!['normal', 'sensitive'].includes(msg.value)) throw new Error('Unknown level'); settings.level = msg.value; writeLevelMarker(); settingsWarning = ''; if (sensitive()) settings.autoMerge = false; events.add({ kind: 'setting', key: 'level', value: settings.level, by: msg.by || 'desktop' }); if (sensitive()) settings.autoMerge = false; }
       else if (msg.key === 'requireReview') settings.requireReview = !!msg.value;
       else if (['taskMinutes', 'taskTokens', 'taskTurns'].includes(msg.key)) settings[msg.key] = Math.max(0, Math.round(Number(msg.value) || 0));
       else if (msg.key === 'askEdits') { settings.askEdits = !!msg.value; events.add({ kind: 'setting', key: 'askEdits', value: settings.askEdits }); }
@@ -1427,9 +1522,11 @@ function stopAll(by = 'desktop') {
   for (const a of [...agents.values(), ...(pm ? [pm] : [])]) if (isWorking(a) || (a.pm && a.status === 'running')) { a.stopWhy = 'Stopped by "Stop everything"'; a.ctl.abort(); n++; }
   for (const a of agents.values()) if (a.status === 'paused') { a.status = 'idle'; a.error = 'Stopped by "Stop everything"'; a.task = a.error; a.pauseUntil = 0; }
   for (const r of agents.values()) if (r.review?.status === 'running') r.reviewCtl?.abort();
+  for (const a of agents.values()) { clearTimeout(a.retryTimer); a.retryAt = 0; a.halted = true; } // no automatic retries or fix requests until the boss acts again
+  let tests = 0; for (const t of testRes.values()) if (t.status === 'running') { t.cancelled = true; t.kill?.(); tests++; }
   const queued = mergeQueue.size; mergeQueue.clear();
   let unapproved = 0; for (const b of planBlocks()) for (const t of b.tasks) if (t.approved && !t.started) { t.approved = false; unapproved++; }
-  events.add({ kind: 'stop_all', by, agents: n, queue: queued, unapproved });
+  events.add({ kind: 'stop_all', by, agents: n, queue: queued, unapproved, tests });
   notify(`⏹ Stopped everything: ${n} agent(s) stopped${queued ? `, ${queued} waiting merge(s) cancelled` : ''}${unapproved ? `, ${unapproved} approved task(s) need approving again` : ''}. Work is kept.`, true);
   broadcast();
 }
@@ -1440,7 +1537,7 @@ async function cleanup(branch, deleteBranch) {
   agents.delete(branch); stopPreview(branch); testRes.delete(branch); dropTask(branch);
   events.add({ kind: 'remove', agent: branch, deleteBranch: !!deleteBranch });
   if (live) await new Promise(r => setTimeout(r, 1200)); // let the process release the folder (Windows)
-  const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
+  const dir = live?.dir || await worktreeOf(branch) || wtDirFor(branch);
   await git(['worktree', 'remove', '--force', dir]).catch(() => {});
   if (deleteBranch) await git(['branch', '-D', branch]).catch(() => {});
   broadcast();
@@ -1463,9 +1560,15 @@ async function onMessage(m) {
 }
 
 if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: node server.mjs <path-to-git-repo>`); process.exit(1); }
-try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
-catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
+try { GIT_COMMON = path.resolve(REPO, await git(['rev-parse', '--git-common-dir'])); }
+catch { console.error(`Not a git repository: ${REPO}`); process.exit(2); }
 loadSettings();
+try { MAIN = await detectMain(settings.mainBranch); }
+catch (e) { console.error(e.message); process.exit(2); } // a setup problem: the hub shows it and does not keep restarting
+if (settings.mainBranch !== MAIN) { settings.mainBranch = MAIN; saveSettings(); }
+if (settingsWarning) setTimeout(() => notify('⚠ ' + settingsWarning, true), 3000);
+// The project folder was deleted or moved: say so and stop (the hub shows it offline instead of restarting it).
+setInterval(() => { if (!fs.existsSync(REPO)) { out({ type: 'toast', msg: `The project folder ${REPO} is gone (deleted or moved). Its server stopped; remove the project or add it again from its new place.`, error: true }); console.error('Project folder is gone: ' + REPO); setTimeout(() => process.exit(3), 300); } }, 10000).unref();
 loadPm();
 await restoreAgents();
 process.on('exit', () => { savePm(); saveAgents(); });

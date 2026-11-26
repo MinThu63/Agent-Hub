@@ -15,16 +15,26 @@ const SECRET_RULES = [
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Stripe secret key', /\b(?:sk|rk)_live_[0-9a-zA-Z]{20,}/],
   ['JSON web token', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
-  ['password in code', /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b["']?\s*[:=]\s*["'][^"'\s$]{8,}["']/i],
+  ['Google OAuth token', /\bya29\.[0-9A-Za-z_-]{20,}/],
+  ['bearer token', /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/],
+  ['AWS secret key', /aws_?secret_?access_?key["']?\s*[:=]\s*["']?[A-Za-z0-9/+=]{30,}/i],
+  // a name that says "secret" (also inside longer names like DB_PASSWORD, client_secret, $env:API_TOKEN), then a value:
+  // quoted, or unquoted as in .env / YAML files. Values that are clearly code, types or placeholders are skipped below.
+  ['password in code', /(?:^|[^A-Za-z0-9])[A-Za-z0-9_]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|access[_-]?token|auth[_-]?token|api[_-]?token|client[_-]?secret|token)["']?\s*[:=]\s*(?:["']([^"'\s]{6,})["']|([^\s"'#,;(){}<>]{6,})(?![(\w]))/i],
   ['connection string with password', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{6,}@[^\s/]+/i],
 ];
-const SECRET_FILES = /(^|\/)(\.env(\.[\w-]+)?|id_rsa|id_ed25519|.*\.pem|.*\.key|.*\.p12|.*\.pfx|credentials(\.json)?|\.npmrc|\.pypirc)$/i;
+const SECRET_FILES = /(^|\/)(\.env(\.[\w-]+)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.kdbx|credentials(\.json)?|secrets?\.(json|ya?ml|toml|ini)|service[-_]?account.*\.json|\.npmrc|\.pypirc|\.netrc|\.htpasswd|\.git-credentials)$/i;
+// Values that are code, types or placeholders, not secrets: `token = getToken()`, `password: string`, `${VAR}`, …
+const NOT_A_VALUE = /^(string|number|boolean|null|undefined|none|true|false|required|optional|any|str|int|bool|object|secret|password|token|[A-Za-z_]+\.[A-Za-z_.]+|process\.env.*|os\.environ.*|env\(.*|getenv.*)$/i;
 const SAFE_ENV = /\.env\.(example|sample|template)$/i;
 
 const DEP_FILES = /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|Gemfile(\.lock)?|go\.(mod|sum)|Cargo\.(toml|lock)|composer\.(json|lock)|build\.gradle(\.kts)?|pom\.xml)$/i;
 const CI_FILES = /(^|\/)(\.github\/workflows\/|\.gitlab-ci\.yml|azure-pipelines\.yml|Jenkinsfile|\.circleci\/|\.husky\/|\.git\/hooks)/i;
+// Files that make tools run code or fetch things: editor tasks run when the folder opens, git attributes and submodules
+// change what git does, dev containers and build files run on build.
+const TOOL_FILES = /(^|\/)(\.vscode\/(tasks|launch|settings)\.json|\.devcontainer\/|\.gitattributes|\.gitmodules|\.gitconfig|Makefile|\.envrc|\.npmrc|\.yarnrc(\.yml)?|\.pre-commit-config\.yaml|lefthook\.yml)$/i;
 const TEST_FILES = /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z0-9]+$|(^|\/)(jest|vitest|karma|mocha|playwright|cypress)\.config\.|(^|\/)(pytest\.ini|tox\.ini|conftest\.py)$/i;
-const NET_CALL = /\b(fetch\s*\(|axios\b|XMLHttpRequest|new\s+WebSocket\s*\(|https?\.(request|get)\s*\(|net\.(connect|createConnection)\s*\(|dgram\.|requests\.(get|post|put|delete|request)\s*\(|urllib\.request|http\.client|socket\.socket\s*\(|curl\s|wget\s|Invoke-WebRequest|Invoke-RestMethod|navigator\.sendBeacon)/;
+const NET_CALL = /\b(fetch\s*\(|axios\b|got\s*\(|undici|XMLHttpRequest|new\s+WebSocket\s*\(|new\s+EventSource\s*\(|https?\.(request|get)\s*\(|net\.(connect|createConnection)\s*\(|tls\.connect|dgram\.|requests\.(get|post|put|patch|delete|request|Session)\s*\(|httpx\.|aiohttp|urllib3?|urlopen|http\.client|socket\.(socket|create_connection)\s*\(|curl\s|wget\s|Invoke-WebRequest|Invoke-RestMethod|iwr\s|Net\.WebClient|navigator\.sendBeacon|new\s+Image\s*\(\s*\)|\.src\s*=\s*["'`]https?:)|(?:require|import)\s*\(\s*["'](?:node:)?(?:https?|net|tls|dgram|http2)["']\s*\)|from\s+["'](?:node:)?(?:https?|net|tls|dgram|http2)["']/;
 const INSTALL_SCRIPT = /"(pre|post)?install"\s*:|"prepare"\s*:/;
 
 // Split a unified diff into files with their added lines (and new-file line numbers) and removed lines.
@@ -53,7 +63,8 @@ export function scanSecrets(patch) {
       const m = re.exec(a.text); if (!m) continue;
       // Skip only values that are clearly not real: judged on the matched value itself, never on the rest of the line
       // (a real key next to "example.com" is still a real key).
-      if (/example|placeholder|your[_-]?[\w-]*(key|token|password|secret)|_here\b|changeme|dummy|x{4,}|<[^>]+>|\$\{/i.test(m[0])) continue;
+      const value = m[1] || m[2] || m[0];
+      if (/example|placeholder|your[_-]?[\w-]*(key|token|password|secret)|_here\b|changeme|dummy|x{4,}|<[^>]+>|\$\{|^\$/i.test(value) || NOT_A_VALUE.test(value)) continue;
       out.push({ file: f.file, line: a.line, kind, text: m[0].trim().replace(/(.{8}).{6,}(.{4})/, '$1…$2').slice(0, 80) }); break;
     }
   }
@@ -69,8 +80,10 @@ export function riskyChanges(patch) {
     if (CI_FILES.test(f.file)) add('ci', f.file, 'changes CI or git hooks (code that runs elsewhere)');
     if (TEST_FILES.test(f.file) && (f.deleted || f.removed.length > f.added.length)) add('tests weakened', f.file, f.deleted ? 'deletes a test file' : 'removes more test code than it adds');
     if (/(^|\/)package\.json$/.test(f.file) && f.added.some(a => /"test"\s*:/.test(a.text))) add('test command', f.file, 'changes the test command');
+    if (TOOL_FILES.test(f.file)) add('tool config', f.file, 'changes a file that makes editors, git or build tools run commands');
+    // Tests run on this computer in a normal project, so a network call in a test file counts too.
     const net = f.added.find(a => NET_CALL.test(a.text) && !/^\s*(\/\/|#|\*)/.test(a.text));
-    if (net && !TEST_FILES.test(f.file)) add('network', f.file, `new network call at line ${net.line}: ${net.text.trim().slice(0, 80)}`);
+    if (net) add('network', f.file, `new network call${TEST_FILES.test(f.file) ? ' in a test' : ''} at line ${net.line}: ${net.text.trim().slice(0, 80)}`);
   }
   return flags.slice(0, 30);
 }

@@ -37,6 +37,8 @@ export async function buildRelease(repo, releasesDir, progress = () => {}) {
   progress('check', 'Checking the dev copy…');
   if (await git(['status', '--porcelain'])) throw new Error('The dev copy has uncommitted changes. Commit or merge them first.');
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const mainName = (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/main']).catch(() => '')) ? 'main' : (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/master']).catch(() => '')) ? 'master' : '';
+  if (mainName && branch !== mainName) throw new Error(`Releases are built from ${mainName}, but the dev copy has "${branch}" checked out. Merge your work into ${mainName} and check it out first.`);
   const commit = await git(['rev-parse', '--short', 'HEAD']);
   const count = await git(['rev-list', '--count', 'HEAD']);
   const version = `1.0.${count}`;
@@ -59,7 +61,7 @@ export async function buildRelease(repo, releasesDir, progress = () => {}) {
   // Windows (e.g. antivirus scanning a freshly built file) sometimes refuses a step for a moment: try the build twice.
   let b = await step('npx', ['electron-builder', '--win', 'nsis', `-c.extraMetadata.version=${version}`], repo, {}, 20 * 60 * 1000);
   if (b.code) { progress('build', 'Building the installer again (the first try was refused by Windows)…'); await new Promise(r => setTimeout(r, 5000)); b = await step('npx', ['electron-builder', '--win', 'nsis', `-c.extraMetadata.version=${version}`], repo, {}, 20 * 60 * 1000); }
-  if (b.code) throw Object.assign(new Error('Building the installer failed.'), { out: b.out.slice(-4000) });
+  if (b.code) { cleanDist(repo, version); throw Object.assign(new Error('Building the installer failed.'), { out: b.out.slice(-4000) }); }
   const built = fs.readdirSync(path.join(repo, 'dist')).filter(f => f.endsWith('.exe') && f.includes(version));
   if (!built.length) throw new Error('The installer was not found after the build.');
 
@@ -72,9 +74,11 @@ export async function buildRelease(repo, releasesDir, progress = () => {}) {
   return { version, commit, installer, dir };
 }
 
+// Remove what a failed build left in dist/ for this version (a small stub installer, block maps, the uninstaller).
+function cleanDist(repo, version) { try { for (const f of fs.readdirSync(path.join(repo, 'dist'))) if (f.includes(version) && /\.(exe|blockmap|yml)$/.test(f)) fs.rmSync(path.join(repo, 'dist', f), { force: true }); } catch {} }
 export function listReleases(releasesDir) {
   let names = []; try { names = fs.readdirSync(releasesDir); } catch { return []; }
-  return names.map(v => { try { return { ...JSON.parse(fs.readFileSync(path.join(releasesDir, v, 'release.json'), 'utf8')), installer: path.join(releasesDir, v, 'Agent-Hub-Setup.exe'), good: fs.existsSync(path.join(releasesDir, v, 'good')) }; } catch { return null; } })
+  return names.map(v => { try { return { ...JSON.parse(fs.readFileSync(path.join(releasesDir, v, 'release.json'), 'utf8')), installer: path.join(releasesDir, v, 'Agent-Hub-Setup.exe'), good: fs.existsSync(path.join(releasesDir, v, 'good')) && !fs.existsSync(path.join(releasesDir, v, 'bad')), bad: fs.existsSync(path.join(releasesDir, v, 'bad')) }; } catch { return null; } })
     .filter(r => r && fs.existsSync(r.installer)).sort((a, b) => cmpVer(b.version, a.version));
 }
 function pruneReleases(dir, keep) { for (const r of listReleases(dir).slice(keep)) { try { fs.rmSync(path.dirname(r.installer), { recursive: true, force: true }); } catch {} } }
@@ -90,7 +94,8 @@ export function bootDecision(boot, version, releases) {
   const next = { version, attempts, ok: same ? !!boot.ok : false, at: Date.now() };
   if (same && boot.ok) return { action: 'run', boot: next };
   if (attempts > MAX_TRIES) {
-    const to = releases.find(r => r.good && r.version !== version);
+    // Only ever back to an OLDER version that started fine (never forward, never to one marked bad): no ping-pong.
+    const to = releases.find(r => r.good && !r.bad && cmpVer(r.version, version) < 0);
     if (to) return { action: 'rollback', boot: next, to };
   }
   return { action: 'run', boot: next };

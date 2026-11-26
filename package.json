@@ -33,6 +33,7 @@
       "lib.mjs",
       "preload.cjs",
       "core/**/*",
+      "ui/**/*",
       "package.json",
       "node_modules/**/*",
       "!node_modules/electron/**",

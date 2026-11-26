@@ -84,11 +84,17 @@
   notifications. Messages sent while a project is still loading are queued instead of lost. Gemini and DeepSeek were removed;
   reviews use a fresh Claude session. `npm start` opens the desktop app; the browser version and `start.ps1` are gone.
   Tests check that nothing in the app listens on a port.
+- Phase 3 — Studio view (ui/studio.js): the team as a small 3D office on the shared three.js. Workers sit at desks (QA in teal),
+  type faster when they make more tool calls, raise a hand with a "!" when they need you, lean back with a check when finished,
+  sleep with a "paused until" sign during the usage limit, grey out when stopped, show "?" when possibly stuck; author and reviewer
+  meet at the table during a review; the PM sits at the table with its open proposals; merged work is carried to the shelf; a wall
+  board shows counts, queue and the Claude limit. Click a person to open their chat; drag to look around; flat list when 3D is off.
+  (three.js stays on r128: the newer versions dropped the build the existing views use and change lighting, with no visible gain.)
 
 ## Next (agreed plan, in order)
 2. Reliability: agent states + heartbeat in an event log, the task kept on disk, real PM tools instead of JSON in chat, usage-limit
    pause and resume (Claude Pro), concurrency cap, safe saving, code split into modules, full-flow tests on a fake Claude engine.
-3. Studio view: a three.js scene of the team (desks, meetings, raised hands), driven by the event log.
+3. (done) Studio view: a three.js scene of the team (desks, meetings, raised hands), driven by the event log.
 4. Sandbox: Docker Desktop on WSL2, one container per agent, no network for agent commands except Anthropic's API.
 5. Sensitivity levels per project (Normal / Sensitive).
 6. Merge gate fully in code (review, tests in the sandbox, secret scan, risky-change flags, human approval when sensitive),

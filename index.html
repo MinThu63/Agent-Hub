@@ -312,6 +312,10 @@
     button{min-height:34px}
     .pj{padding:6px 12px}
   }
+  #vStudio{position:relative}#studioWrap{position:absolute;inset:0}#studioWrap canvas{border-radius:0}
+  .studioHint{position:absolute;left:14px;bottom:10px;font-size:12px;color:var(--dim);pointer-events:none}
+  #studioFlat{padding:24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;align-content:start}
+  .sdesk{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card);cursor:pointer}.sdesk b{display:block;margin-bottom:4px}.sdesk small{color:var(--dim)}
   .srow{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
   .mrow{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.mrow label{font-size:12px;color:var(--dim)}.mrow select{margin-left:4px}
   .srow>span{flex:1;min-width:0}.srow input[type=checkbox]{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}.srow button{flex:none}.srow small{display:block;color:var(--dim);margin-top:2px;font-size:12px}
@@ -344,6 +348,7 @@
   <nav id="rail" aria-label="Views">
     <button class="nav" data-view="overview">Projects</button>
     <button class="nav" data-view="all">All agents</button>
+    <button class="nav" data-view="studio">Studio</button>
     <button class="nav" data-view="command">Command</button>
     <button class="nav" data-view="board">Board</button>
     <button class="nav" data-view="history">History</button>
@@ -364,6 +369,7 @@
     </div>
     <div class="view" id="vAll" hidden></div>
     <div class="view" id="vUsage" hidden></div>
+    <div class="view" id="vStudio" hidden><div id="studioWrap"></div><div id="studioFlat" hidden></div><div class="studioHint">Drag to look around · scroll to zoom · click a person to open their chat</div></div>
     <div class="view" id="vCommand">
       <svg id="orbit"></svg>
       <div id="mesh3d" hidden><canvas id="meshCv"></canvas><div id="meshLbl"></div></div>
@@ -492,6 +498,7 @@ function applyProjects(list){
   render()}
 function selectProject(id){if(!PROJ[id])return;
   CUR=id;try{localStorage.setItem('ag-proj',id)}catch{}
+  if(window.Studio&&CUR!==id)Studio.reset();
   S=PROJ[id].state||null;PANEL=null;TAB='chat';Object.keys(CH).forEach(k=>delete CH[k]);EXP.clear();
   if(GLOBAL.includes(VIEW))VIEW='command';
   if(S){OPENED[id]=true;if(wide()){PANEL=PM;FORCE_BOTTOM=true}} // switching to a project brings up its PM chat (as a drawer on small windows: only when asked)
@@ -766,6 +773,22 @@ const colOf=b=>LANE_COLOR[laneOf(b)%LANE_COLOR.length];
 function proposalCount(st){const p=st.pm;
   return p?p.log.reduce((n,e)=>n+(e.blocks||[]).reduce((m,b)=>m+(b.type==='plan'&&!b.dismissed?b.tasks.filter(t=>t.state==='todo'&&!t.approved).length:b.type==='actions'?b.items.filter(i=>i.status==='proposed').length:0),0),0):0}
 function needCount(st=S){return proposalCount(st)+st.worktrees.filter(w=>w.agent?.req).length}
+// ---------- Studio: the team as a small 3D office (ui/studio.js), with a flat fallback ----------
+const loadScript=src=>new Promise((ok,no)=>{if(document.querySelector(`script[src="${src}"]`)){const s=document.querySelector(`script[src="${src}"]`);if(s.dataset.ok)return ok();s.addEventListener('load',ok);s.addEventListener('error',no);return}const s=document.createElement('script');s.src=src;s.onload=()=>{s.dataset.ok='1';ok()};s.onerror=no;document.head.appendChild(s)});
+const STUDIO={state:'idle'};
+function studioFlat(){const f=$('#studioFlat');f.hidden=false;$('#studioWrap').hidden=true;
+  const ws=S.worktrees.filter(w=>w.agent);
+  f.innerHTML=`<div class="sdesk" data-sopen="${PM}"><b>PM</b><small>${esc(S.pm?.status==='running'?'thinking…':'ready')}</small></div>`+ws.map(w=>{const a=w.agent;return `<div class="sdesk" data-sopen="${esc(w.br)}"><b><i class="badge s-${SC[a.status]||'idle'}"></i> ${esc(w.br)}</b><small>${esc(STAT_TXT_SHORT[a.status]||a.status)}${a.status==='paused'&&a.pauseUntil?' until '+hhmm(a.pauseUntil):''} · ${esc((a.task||'').slice(0,80))}</small></div>`}).join('')+(STUDIO.state==='failed'?'<div class="pm">3D is not available on this computer, so the studio is shown as a list.</div>':meshWanted()?'':'<div class="pm">3D is off (Classic view or reduced motion), so the studio is shown as a list.</div>');
+  f.querySelectorAll('[data-sopen]').forEach(c=>c.onclick=()=>{PANEL=null;openPanel(c.dataset.sopen)})}
+function renderStudio(){
+  if(!meshWanted()||STUDIO.state==='failed')return studioFlat();
+  $('#studioFlat').hidden=true;$('#studioWrap').hidden=false;
+  if(STUDIO.state==='ready'){Studio.update(S);return}
+  if(STUDIO.state==='loading')return;
+  STUDIO.state='loading';
+  (window.THREE?Promise.resolve():loadScript('/vendor/three.min.js')).then(()=>loadScript('/ui/studio.js')).then(()=>{
+    const ok=Studio.init($('#studioWrap'),{open:br=>{PANEL=null;openPanel(br)},openPm:()=>{PANEL=null;openPanel(PM)},dark:document.documentElement.getAttribute('data-theme')==='dark'});
+    STUDIO.state=ok?'ready':'failed';render()}).catch(()=>{STUDIO.state='failed';render()})}
 function setView(v){VIEW=v;try{localStorage.setItem('ag-view',v)}catch{}render()}
 document.querySelectorAll('#rail .nav').forEach(b=>b.onclick=()=>setView(b.dataset.view));
 $('#needChip').onclick=()=>{if(PANEL!==PM)openPanel(PM)};
@@ -778,12 +801,14 @@ function render(){
   document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===(showAll?'all':showOv?'overview':VIEW)));
   $('#vAll').hidden=!showAll;$('#vUsage').hidden=!showUse;$('#vOverview').hidden=!showOv;
   { // Command / Board / History need an open project: say so instead of silently staying on Projects
-    const nn=$('#noProjNote'),needs=!S&&!showAll&&['command','board','history','usage'].includes(VIEW);
-    const names={command:'Command',board:'Board',history:'History',usage:'Usage'};
+    const nn=$('#noProjNote'),needs=!S&&!showAll&&['studio','command','board','history','usage'].includes(VIEW);
+    const names={studio:'Studio',command:'Command',board:'Board',history:'History',usage:'Usage'};
     nn.hidden=!needs;if(needs)nn.textContent=Object.keys(PROJ).length?`${names[VIEW]} shows one project. Pick a project first (still starting?).`:`${names[VIEW]} shows a project's team. Add a project first, then it will appear here.`}
+  $('#vStudio').hidden=!(S&&VIEW==='studio'&&!showAll&&!showOv&&!showUse);if(window.Studio)Studio.show(!$('#vStudio').hidden);
   if(showAll||showOv||showUse){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;showAll?renderAll():showUse?renderUsage():renderOverview();return}
   $('#vCommand').hidden=VIEW!=='command';$('#vBoard').hidden=VIEW!=='board';$('#vHistory').hidden=VIEW!=='history';
   if(VIEW==='command'){renderOrbit();renderStrip()}
+  else if(VIEW==='studio')renderStudio();
   else if(VIEW==='board')renderBoard();
   else renderHistory();
   renderPanel();
@@ -794,10 +819,10 @@ const MESH={ready:false,loading:false,failed:false,nodes:new Map(),dying:[],puls
 function meshWanted(){try{if(localStorage.getItem('ag-3d')==='0')return false}catch{}return !(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)}
 function meshLoad(){
   if(MESH.loading||MESH.failed||MESH.ready)return;MESH.loading=true;
-  const s=document.createElement('script');s.src='/vendor/three.min.js';
-  s.onload=()=>{try{meshInit();MESH.ready=true}catch(e){console.warn('3D view unavailable:',e);MESH.failed=true}MESH.loading=false;render()};
-  s.onerror=()=>{MESH.failed=true;MESH.loading=false;render()};
-  document.head.appendChild(s);
+  // three.js is loaded once and shared by every 3D view (Mesh, Lanes, Constellation, Studio)
+  (window.THREE?Promise.resolve():loadScript('/vendor/three.min.js'))
+    .then(()=>{try{meshInit();MESH.ready=true}catch(e){console.warn('3D view unavailable:',e);MESH.failed=true}MESH.loading=false;render()})
+    .catch(()=>{MESH.failed=true;MESH.loading=false;render()});
 }
 // Dark mode: white wire and signals on graphite. Light mode: charcoal ink on paper, plum signals.
 function meshApplyTheme(){
@@ -1666,7 +1691,7 @@ addEventListener('click',e=>{if(!$('#legend').hidden&&!e.target.closest('#legend
 
 // ---------- theme: Warm paper (light) and Graphite (dark) ----------
 function applyTheme(t,save){
-  document.documentElement.setAttribute('data-theme',t);setThemeVars(t);
+  document.documentElement.setAttribute('data-theme',t);setThemeVars(t);if(window.Studio)Studio.theme(t==='dark');
   if(save){try{localStorage.setItem('ag-theme',t)}catch{}}
   const b=$('#themeBtn');b.textContent=t==='dark'?'Light':'Dark';b.title=t==='dark'?'Switch to the light theme':'Switch to the dark theme';
   if(S||Object.keys(PROJ).length)render()}

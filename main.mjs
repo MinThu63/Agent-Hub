@@ -71,6 +71,7 @@ ipcMain.on('hub:send', (e, msg) => {
 // ---------- app:// — the UI itself (index.html and the 3D library), nothing else ----------
 const APP_FILES = {
   '/index.html': { file: path.join(HERE, 'index.html'), type: 'text/html; charset=utf-8' },
+  '/ui/studio.js': { file: path.join(HERE, 'ui', 'studio.js'), type: 'text/javascript; charset=utf-8' },
   '/vendor/three.min.js': { file: path.join(HERE, 'node_modules', 'three', 'build', 'three.min.js'), type: 'text/javascript; charset=utf-8' },
 };
 function serveApp(req) {
@@ -150,7 +151,7 @@ async function start() {
 // AGENT_HUB_SMOKE=1: start, check that the window got its projects over IPC, print the result and quit.
 function smokeTest() {
   const end = (ok, info) => { console.log(`SMOKE ${ok ? 'PASS' : 'FAIL'} ${JSON.stringify(info)}`); quitting = true; app.exit(ok ? 0 : 1); };
-  const timer = setTimeout(() => end(false, { reason: 'timeout' }), 45000);
+  const timer = setTimeout(() => end(false, { reason: 'timeout' }), Number(process.env.AGENT_HUB_SMOKE_TIMEOUT) || 45000);
   win.webContents.on('console-message', (...a) => { const d = a[0]?.message !== undefined ? a[0] : { level: a[1], message: a[2] }; if (d.level === 'error' || d.level === 3) console.log('renderer error:', d.message); });
   win.webContents.on('did-finish-load', () => {
     const poll = setInterval(async () => {
@@ -168,6 +169,15 @@ function smokeTest() {
           r.preview = pv ? await pv.win.webContents.executeJavaScript('document.body.innerText.slice(0, 120)') : 'no preview window';
           const shots = process.env.AGENT_HUB_SMOKE_SHOTS;
           if (shots) { fs.writeFileSync(path.join(shots, 'main.png'), (await win.webContents.capturePage()).toPNG()); if (pv) fs.writeFileSync(path.join(shots, 'preview.png'), (await pv.win.webContents.capturePage()).toPNG()); }
+          // optional scenario: a file of steps [{ js, wait, shot }] run in the window (used to check the Studio and other views)
+          if (process.env.AGENT_HUB_SMOKE_STEPS) {
+            r.steps = [];
+            for (const s of JSON.parse(fs.readFileSync(process.env.AGENT_HUB_SMOKE_STEPS, 'utf8'))) {
+              if (s.js) r.steps.push(await win.webContents.executeJavaScript(s.js).catch(e => 'error: ' + e.message));
+              if (s.wait) await new Promise(res => setTimeout(res, s.wait));
+              if (s.shot && shots) fs.writeFileSync(path.join(shots, s.shot), (await win.webContents.capturePage()).toPNG());
+            }
+          }
           clearTimeout(timer); end(true, r);
         }
       } catch (e) { clearInterval(poll); clearTimeout(timer); end(false, { error: e.message }); }

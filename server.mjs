@@ -353,11 +353,14 @@ const toolLabel = (n, i) => ({
 
 // Ask the user (via the graph) to allow/deny an action. Resolves true/false. `via` = the helper that asked, if any.
 const askUser = (a, tool, text, via = '') => new Promise(resolve => {
-  const id = Math.random().toString(36).slice(2);
+  const id = Math.random().toString(36).slice(2), signal = a.ctl.signal;
   a.status = 'waiting'; a.task = text; a.req = { id, tool, text, via };
   const entry = addLog(a, text, 'ask'); if (via) entry.via = via;
+  // Stopped or paused while waiting: the question is withdrawn (counts as "no") and the agent leaves "needs you".
+  const onAbort = () => { if (!pending.has(id)) return; pending.delete(id); if (a.req?.id === id) a.req = null; entry.res = 'withdrawn'; resolve(false); };
+  signal.addEventListener('abort', onAbort, { once: true });
   pending.set(id, ok => {
-    pending.delete(id); a.req = null; a.status = 'running';
+    pending.delete(id); signal.removeEventListener('abort', onAbort); a.req = null; a.status = 'running';
     a.task = ok ? 'Running approved action' : 'Action denied';
     entry.res = ok ? 'allowed' : 'denied';
     broadcast(); resolve(ok);
@@ -421,6 +424,7 @@ async function runClaude(a) {
     },
   });
   for await (const m of q) {
+    if (a.ctl.signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); // stopped or paused: ignore anything still arriving
     a.beat = Date.now(); a.stallNoted = false; // heartbeat: anything from Claude means it is alive
     if (m.type === 'rate_limit_event') { // Claude's plan usage (Pro): show it, and pause everything when it is used up
       const l = limitFromEvent(m.rate_limit_info);
@@ -489,10 +493,16 @@ async function startAgent(branch, prompt, from, opts = {}) {
   const a = mkAgent({ name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, role, model, h: 'claude', log: [], ctl: new AbortController() });
   mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt); a.since = Date.now();
   agents.set(branch, a); events.add({ kind: 'start', agent: branch, role, model: model || settings.modelBuilder });
+  if (limitTimer && plan.status === 'rejected') { // the usage limit was hit while its worktree was being set up: start it when it resets
+    a.pauseUntil = plan.resetsAt; a.status = 'paused'; a.task = `Paused — Claude usage limit, starts ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; a.inbox.length = 0;
+    addLog(a, a.task, 'note'); broadcast(); return;
+  }
   broadcast();
   launch(a);
 }
-function checkStartable() {}
+function checkStartable() {
+  if (limitTimer && plan.status === 'rejected') throw new Error(`The Claude usage limit is reached; new work can start after ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
+}
 function launch(a) {
   (async () => {
     try { await runClaude(a); }

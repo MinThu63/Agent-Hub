@@ -90,13 +90,24 @@
   meet at the table during a review; the PM sits at the table with its open proposals; merged work is carried to the shelf; a wall
   board shows counts, queue and the Claude limit. Click a person to open their chat; drag to look around; flat list when 3D is off.
   (three.js stays on r128: the newer versions dropped the build the existing views use and change lighting, with no visible gain.)
+- Phase 4 — Docker sandbox (Docker Desktop on WSL2; core/sandbox.mjs, sandbox/): each worker and reviewer runs Claude in its own
+  container that sees only its worktree (read-only for reviewers), as an ordinary user, with no extra Linux capabilities and limited
+  memory/CPU/processes. Its only way out is an allow-list proxy on an internal Docker network that reaches nothing but Claude's API
+  (refusals are logged). No host environment or secrets go in, only the sandbox's own Claude sign-in (from "claude setup-token"),
+  stored encrypted by Windows and given to the containers in memory. Tests run in a container with no network at all. Git stays on
+  the host (the app saves the work; for conflicts the host starts the merge and the agent fixes the markers). In the sandbox, commands
+  run without asking. The PM and host-side reviewers may only read inside the project and its worktrees. Settings shows Docker, image
+  and sign-in status with "Prepare sandbox". Tests check the isolation on real Docker.
+- Phase 5 — sensitivity levels: Normal or Sensitive per project. Sensitive: sandbox always on, every command asks (edits too, unless
+  relaxed), autopilot does every check but never merges by itself, auto-merge and pushing are off, previews are offline, and the PM is
+  told. A lock marks sensitive projects. Your code is still sent to Claude (Anthropic); the levels don't change that.
 
 ## Next (agreed plan, in order)
 2. Reliability: agent states + heartbeat in an event log, the task kept on disk, real PM tools instead of JSON in chat, usage-limit
    pause and resume (Claude Pro), concurrency cap, safe saving, code split into modules, full-flow tests on a fake Claude engine.
 3. (done) Studio view: a three.js scene of the team (desks, meetings, raised hands), driven by the event log.
-4. Sandbox: Docker Desktop on WSL2, one container per agent, no network for agent commands except Anthropic's API.
-5. Sensitivity levels per project (Normal / Sensitive).
+4. (done) Sandbox: Docker Desktop on WSL2, one container per agent, no network for agent commands except Anthropic's API.
+5. (done) Sensitivity levels per project (Normal / Sensitive).
 6. Merge gate fully in code (review, tests in the sandbox, secret scan, risky-change flags, human approval when sensitive),
    per-task budgets, stop-everything button, append-only audit log, optional QA role.
 7. Self-improvement: stable and dev copies, promotion only after tests and a health check, automatic rollback.

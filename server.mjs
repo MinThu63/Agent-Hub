@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { exec as execCb } from 'node:child_process';
 import { isSafeCommand, cmdAllowed, normCmd, canRemember, overBudget } from './lib.mjs';
-import { query, toolServer } from './core/engine.mjs';
+import { query, toolServer, isFake } from './core/engine.mjs';
+import { sandboxSpawner, runInSandbox, ensureSandbox, SANDBOX_NOTE } from './core/sandbox.mjs';
 import { writeAtomic, readJson, AppendLog } from './core/store.mjs';
 import { classifyError, kindOfSdkError, limitFromEvent, resetFromText, retryDelay } from './core/limits.mjs';
 import { validatePlan, validateActions, BRANCH_RE } from './core/plan.mjs';
@@ -44,13 +45,15 @@ const SET_FILE = () => PM_FILE.replace(/pm-([0-9a-f]+)\.json$/, 'settings-$1.jso
 // maxAgents: how many workers may run at once (Claude Pro shares one usage allowance across all of them).
 // model*: Claude model per role ('sonnet' | 'opus' | 'haiku').
 const MODELS = ['sonnet', 'opus', 'haiku'];
-const settings = { autoResume: true, autoMerge: false, autoFix: true, autopilot: true, testCmd: '', budget: 0, allow: [], maxAgents: 2, modelPm: 'sonnet', modelBuilder: 'sonnet', modelReviewer: 'sonnet' };
+const settings = { autoResume: true, autoMerge: false, autoFix: true, autopilot: true, testCmd: '', budget: 0, allow: [], level: 'normal', askEdits: true, sandbox: false, maxAgents: 2, modelPm: 'sonnet', modelBuilder: 'sonnet', modelReviewer: 'sonnet' };
 function loadSettings() {
   const d = readJson(SET_FILE(), {});
   settings.autoResume = d.autoResume !== false; settings.autoMerge = !!d.autoMerge; settings.autoFix = d.autoFix !== false; settings.autopilot = d.autopilot !== false;
   settings.testCmd = typeof d.testCmd === 'string' ? d.testCmd.slice(0, 300) : ''; settings.budget = Math.max(0, Number(d.budget) || 0);
   settings.allow = Array.isArray(d.allow) ? d.allow.filter(x => typeof x === 'string').slice(0, 100) : [];
   settings.maxAgents = Math.min(8, Math.max(1, Number(d.maxAgents) || 2));
+  settings.sandbox = !!d.sandbox;
+  settings.level = d.level === 'sensitive' ? 'sensitive' : 'normal'; settings.askEdits = d.askEdits !== false;
   for (const k of ['modelPm', 'modelBuilder', 'modelReviewer']) if (MODELS.includes(d[k])) settings[k] = d[k];
   if (Array.isArray(d.tokHist)) tokHist = d.tokHist.filter(x => x && x.t && x.v >= 0);
 }
@@ -117,7 +120,7 @@ async function readState() {
   for (const w of worktrees) w.merged = stale.includes(w.br);
   const use = a => ({ name: a.pm ? 'PM' : a.branch, h: a.h, tok: tokOf(a), cached: a.tok?.c || 0, turns: a.turns || 0, busy: a.busy || 0, calls: a.calls || 0, status: a.status, since: (a.status === 'running' || a.status === 'waiting') ? a.since || 0 : 0 });
   const usage = { total: totalTokens(), hist: tokHist.slice(-200), gone, items: [...[...agents.values()].filter(a => !a.pm).map(use), ...(pm ? [use(pm)] : [])] };
-  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings, plan: { ...plan }, working: workingCount() };
+  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings, plan: { ...plan }, working: workingCount(), sandbox: { on: sandboxOn(), signedIn: !!SANDBOX_TOKEN } };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, role: a.role || (a.pm ? 'pm' : 'builder'), model: a.model || '', beat: a.beat || 0, stalled: !!a.stallNoted, pauseUntil: a.pauseUntil || 0, taskUnknown: !!a.taskUnknown, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
   prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12),
@@ -399,6 +402,7 @@ async function runClaude(a) {
   }
   const model = a.pm ? settings.modelPm : a.model || settings.modelBuilder;
   a.model = model;
+  if (!a.pm) await sandboxReady();
   const q = query({
     prompt: inputs(),
     options: {
@@ -410,7 +414,7 @@ async function runClaude(a) {
       // The PM can only read, plus its own proposal tools: only these exist for it, and anything else is denied outright.
       ...(a.pm ? { tools: PM_TOOLS, systemPrompt: pmPrompt(), mcpServers: { hub: pmToolServer() } } : {}),
       canUseTool: a.pm
-        ? async (tool, input) => PM_TOOLS.includes(tool) || PM_TOOL_NAMES.includes(tool) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The PM is read-only.' }
+        ? async (tool, input) => PM_TOOL_NAMES.includes(tool) || (PM_TOOLS.includes(tool) && inside(readPath(input), [REPO, WT_ROOT])) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: PM_TOOLS.includes(tool) ? 'The PM may only read inside the project and its worktrees.' : 'The PM is read-only.' }
         : async (tool, input, opts) => {
           // Starting a helper is harmless; whatever the helper then does still comes through here and asks you as usual.
           if (tool === 'Agent' || tool === 'Task') return { behavior: 'allow', updatedInput: input };
@@ -538,15 +542,37 @@ function launch(a) {
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'TodoWrite', 'NotebookRead', 'WebSearch', 'ToolSearch', 'TaskOutput']);
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const isTestPath = p => /(^|[\\/])(tests?|__tests__|spec|specs)[\\/]|[._-](test|spec)\.[a-z0-9]+$|(^|[\\/])test_[^\\/]+\.py$|_test\.(go|py)$/i.test(String(p || ''));
-function workerPermissionMode(a) { return a.role === 'qa' ? 'default' : 'acceptEdits'; }
+// Sensitivity level of the project: 'normal' or 'sensitive' (see ROADMAP.md, phase 5).
+const sensitive = () => settings.level === 'sensitive';
+function workerPermissionMode(a) { return a.role === 'qa' || (sensitive() && settings.askEdits) ? 'default' : 'acceptEdits'; }
 function roleRule(a, tool, input) {
   if (a.role === 'qa' && EDIT_TOOLS.has(tool) && !isTestPath(input?.file_path || input?.notebook_path))
     return 'You are the QA worker: you may only create or change test files (in a test/tests folder, or named *.test.* / *.spec.*). Write the tests from the spec; do not change the implementation.';
   return '';
 }
-function mustAsk() { return false; }
-function autoAllowed(a, tool) { return READ_TOOLS.has(tool) || (a.role === 'qa' && EDIT_TOOLS.has(tool)); }
-function engineExtras() { return {}; }
+// In a sensitive project every command asks the boss (even harmless ones), and every edit too unless that was relaxed.
+function mustAsk(a, tool) { return sensitive() && !READ_TOOLS.has(tool) && (!EDIT_TOOLS.has(tool) || (settings.askEdits && a.role !== 'qa')); }
+function autoAllowed(a, tool) {
+  if (READ_TOOLS.has(tool) || (a.role === 'qa' && EDIT_TOOLS.has(tool))) return true;
+  // In the sandbox a command can only touch the agent's own worktree and cannot reach the network, so it runs without asking.
+  return sandboxOn() && (tool === 'Bash' || tool === 'PowerShell' || tool === 'BashOutput' || tool === 'KillBash');
+}
+// ---------- sandbox (Docker): workers and reviewers run Claude inside a container; the PM stays read-only on the host ----------
+let SANDBOX_TOKEN = ''; // the sandbox's own Claude sign-in (from "claude setup-token"); kept in memory only, given by the desktop app
+const sandboxOn = () => !!settings.sandbox || sensitive(); // a sensitive project always uses the sandbox
+function engineExtras(a) {
+  if (!sandboxOn() || isFake || a.pm) return {};
+  return { spawnClaudeCodeProcess: sandboxSpawner({ dir: a.dir, token: SANDBOX_TOKEN, readOnly: !!a.reviewer, label: a.branch || 'review' }),
+    ...(a.reviewer ? {} : { systemPrompt: { type: 'preset', preset: 'claude_code', append: SANDBOX_NOTE } }) };
+}
+async function sandboxReady() {
+  if (!sandboxOn() || isFake) return;
+  if (!SANDBOX_TOKEN) throw new Error('The sandbox has no Claude sign-in yet. In Settings → Sandbox, paste a token from "claude setup-token".');
+  await ensureSandbox(msg => notify(msg));
+}
+// Read-only agents on the host (the PM, and reviewers without the sandbox) may only look inside the project and its worktrees.
+const inside = (p, roots) => { if (!p) return true; const f = path.resolve(String(p)).toLowerCase(); return roots.some(r => { const rr = path.resolve(r).toLowerCase(); return f === rr || f.startsWith(rr + path.sep); }); };
+const readPath = input => input?.file_path || input?.path || input?.notebook_path || '';
 
 // Heartbeat watchdog: a working agent that has said nothing for 15 minutes is reported once as possibly stuck.
 setInterval(() => {
@@ -629,12 +655,13 @@ Reply with 2-3 plain sentences for a non-technical boss, then ONE fenced block w
 verdict is "approve" or "changes". severity is "issue" (must fix before merging; use sparingly), "suggestion", or "nit". "line" may be omitted for a general comment. If it is good, approve with few or no comments.`;
 }
 async function claudeReadOnly(dir, prompt, ctl) {
+  await sandboxReady();
   let text = '';
   const q = query({ prompt, options: {
     cwd: dir, tools: PM_TOOLS, abortController: ctl, permissionMode: 'default', model: settings.modelReviewer, ...engineExtras({ reviewer: true, dir }),
     systemPrompt: 'You are a careful, concise code reviewer. You can only read files; you cannot modify anything.',
     ...(CLAUDE_BIN ? { pathToClaudeCodeExecutable: CLAUDE_BIN } : {}),
-    canUseTool: async (tool, input) => PM_TOOLS.includes(tool) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Reviewers are read-only.' },
+    canUseTool: async (tool, input) => PM_TOOLS.includes(tool) && (sandboxOn() || inside(readPath(input), [dir])) ? /* in the sandbox only the branch is mounted (read-only) */ { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Reviewers are read-only and may only read the branch being reviewed.' },
   } });
   for await (const m of q) {
     if (m.type === 'assistant') { for (const c of m.message?.content || []) { if (c.type === 'text') text += c.text + '\n'; } }
@@ -737,7 +764,7 @@ async function pmProposePlan(d) {
 }
 function pmProposeActions(d) {
   const list = Array.isArray(d?.actions) ? d.actions : [];
-  const blocked = settings.autopilot ? list.filter(x => x?.do === 'merge') : [];
+  const blocked = settings.autopilot && !sensitive() ? list.filter(x => x?.do === 'merge') : [];
   const { block, errors } = validateActions({ actions: list.filter(x => !blocked.includes(x)) }, { agentOf: b => agents.get(b) });
   if (blocked.length) errors.push(`Autopilot is on, so finished branches merge by themselves once every check passes: no "merge" actions (${blocked.map(x => x.branch).join(', ')}).`);
   if (block) { addPmBlock(block); events.add({ kind: 'proposal', agent: '@pm', what: 'actions', items: block.items.map(i => `${i.do} ${i.branch}`) }); }
@@ -879,12 +906,13 @@ async function statusText() {
   }
   const merged = await mergedList();
   const mergedTxt = merged.length ? `\nAlready merged into ${MAIN} (confirmed from git, newest first):\n` + merged.map(m => `- ${m.branch} (${m.hash}, ${m.at.slice(0, 16).replace('T', ' ')})`).join('\n') : '';
-  const ap = settings.autopilot ? `AUTOPILOT IS ON: finished branches are checked for open review issues, tested together with ${MAIN}, fixed by their authors when something fails, and merged automatically (dependencies first). So do NOT propose merge actions and do not ask the boss to merge. Keep the boss informed in one or two plain sentences, and step in only when the status says autopilot stopped on a branch.\n` : '';
+  const lvl = sensitive() ? `THIS IS A SENSITIVE PROJECT: agents run in the sandbox (no internet), commands and edits need the boss's approval, nothing is pushed, and nothing merges by itself: when a branch has passed every check (status says "${READY_NOTE}"), propose a merge for the boss to approve.\n` : '';
+  const ap = settings.autopilot && !sensitive() ? `AUTOPILOT IS ON: finished branches are checked for open review issues, tested together with ${MAIN}, fixed by their authors when something fails, and merged automatically (dependencies first). So do NOT propose merge actions and do not ask the boss to merge. Keep the boss informed in one or two plain sentences, and step in only when the status says autopilot stopped on a branch.\n` : '';
   const queued = [...mergeQueue].map(([b, q]) => `- ${b}: ${q.note}`);
   const cap = `Workers running: ${workingCount()} of at most ${settings.maxAgents}; approved tasks beyond that wait their turn.\n`;
   const lim = plan.status === 'rejected' ? `CLAUDE USAGE LIMIT REACHED: everything is paused until ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} and resumes by itself.\n`
     : plan.utilization != null ? `Claude plan usage (${plan.type || 'current window'}): ${Math.round(plan.utilization * (plan.utilization <= 1 ? 100 : 1))}%.\n` : '';
-  return ap + lim + cap + (queued.length ? `Waiting to be merged by autopilot:\n${queued.join('\n')}\n` : '') + (out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)') + mergedTxt;
+  return lvl + ap + lim + cap + (queued.length ? `Waiting to be merged by autopilot:\n${queued.join('\n')}\n` : '') + (out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)') + mergedTxt;
 }
 
 async function sendToPm(raw) {
@@ -939,8 +967,9 @@ async function branchSet() { return new Set(lines(await git(['for-each-ref', '--
 // Auto-merge (opt-in): a finished branch that a reviewer approved, with no open issues, no conflicts and a small change, merges by itself.
 const AUTO_MAX_FILES = 6, AUTO_MAX_LINES = 250;
 let autoMerging = false;
+const READY_NOTE = 'ready — waiting for you to merge';
 async function tickAutoMerge() {
-  if (!settings.autoMerge || autoMerging) return;
+  if (!settings.autoMerge || sensitive() || autoMerging) return;
   autoMerging = true;
   try {
     for (const [b, a] of [...agents]) {
@@ -980,6 +1009,10 @@ async function tickMergeQueue() {
       let i; try { i = await branchInfo(b); } catch { mergeQueue.delete(b); continue; }
       if (!a || i.isMain || !i.ahead) { mergeQueue.delete(b); continue; }
       if (Date.now() - q.since > 45 * 60 * 1000) { giveUp(b, a, 'it has been stuck for 45 minutes', i.reason); continue; }
+      if (!i.reason && sensitive()) { // sensitive: everything is checked and ready, but only the boss merges
+        if (q.note !== READY_NOTE) { q.note = READY_NOTE; notify(`✓ ${b} passed every check — merge it when you're ready (sensitive project: nothing merges by itself)`); pmEvent(a, 'is ready to merge', 'every check passed; sensitive project, so the boss merges it'); }
+        continue;
+      }
       if (!i.reason) { // all clear: merge it
         mergeQueue.delete(b);
         try { await action({ type: 'merge', branch: b }); pmEvent(a, 'was merged automatically by autopilot', ''); }
@@ -1001,7 +1034,13 @@ async function tickMergeQueue() {
         if (q.conflictTries >= 2) { giveUp(b, a, `still conflicts with ${MAIN} in ${i.conflicts.slice(0, 3).join(', ')}`); continue; }
         if (a.status === 'done' && once('conf' + tip + mainSha)) {
           q.conflictTries++;
-          try { sendToAgent(b, `Branch ${MAIN} now has changes that conflict with yours in: ${i.conflicts.join(', ')}. Please run "git merge ${MAIN}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary.`); addLog(a, 'Autopilot asked the agent to resolve a merge conflict.', 'note'); } catch (e) { giveUp(b, a, e.message); continue; }
+          try {
+            if (sandboxOn()) { // the host runs the merge; the agent (which has no git in the sandbox) resolves the conflict markers
+              await git(['-c', 'user.name=Agent Hub', '-c', 'user.email=agent@local', 'merge', '--no-edit', MAIN], a.dir).catch(() => {});
+              sendToAgent(b, `Branch ${MAIN} changed the same files as you, so they now contain merge conflict markers (<<<<<<<, =======, >>>>>>>): ${i.conflicts.join(', ')}. Edit those files to resolve every conflict, keeping the intent of both sides, and remove all markers. Do not run git; your work is saved when you finish. Reply with a short summary.`);
+            } else sendToAgent(b, `Branch ${MAIN} now has changes that conflict with yours in: ${i.conflicts.join(', ')}. Please run "git merge ${MAIN}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary.`);
+            addLog(a, 'Autopilot asked the agent to resolve a merge conflict.', 'note');
+          } catch (e) { giveUp(b, a, e.message); continue; }
         }
         q.note = 'agent is resolving a conflict'; continue;
       }
@@ -1103,7 +1142,11 @@ async function runTests(branch, wait = false) {
       cwd = tmp; rec.withMain = true;
     } catch (e) { await finish(Object.assign(new Error('merge'), { code: 1 }), `Could not combine this branch with the latest ${MAIN} to test it: ${String(e.message).split('\n')[0]}`, '', false); if (wait) await finished; return; }
   }
-  execCb(settings.testCmd, { cwd, timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, so, se) => { finish(err, so, se, !!err?.killed); });
+  if (sandboxOn() && !isFake) { // in a fresh container with no network: the code under test can't touch the host
+    ensureSandbox(m => notify(m)).then(() => runInSandbox(cwd, settings.testCmd, 180000))
+      .then(r => finish(r.code ? Object.assign(new Error('fail'), { code: r.code, killed: r.killed }) : null, r.out, '', r.killed))
+      .catch(e => finish(Object.assign(new Error('sandbox'), { code: 1 }), 'The sandbox could not run the tests: ' + e.message, '', false));
+  } else execCb(settings.testCmd, { cwd, timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, so, se) => { finish(err, so, se, !!err?.killed); });
   if (wait) await finished;
 }
 
@@ -1146,7 +1189,7 @@ async function startPreview(branch) {
   const i = await branchInfo(branch);
   if (!i.hasWt) throw new Error('No worktree for this branch');
   previews.add(branch);
-  out({ type: 'preview', branch, dir: i.dir });
+  out({ type: 'preview', branch, dir: i.dir, offline: sensitive() || sandboxOn() });
 }
 function stopPreview(branch) { if (previews.delete(branch)) out({ type: 'preview_stop', branch }); }
 
@@ -1273,6 +1316,7 @@ async function action(msg) {
       return notify(`✓ git rebase ${MAIN}`);
     }
     case 'push': {
+      if (sensitive()) throw new Error('This is a sensitive project: pushing is turned off. Change the level in Settings if this code may leave your computer.');
       if (!lines(await git(['remote'])).includes('origin')) throw new Error('No remote called "origin" yet — add one with: git remote add origin <url>');
       const args = msg.force ? ['push', '--force-with-lease', 'origin', branch] : ['push', '-u', 'origin', branch];
       await git(args); return notify(`✓ git ${args.join(' ')}`);
@@ -1280,6 +1324,9 @@ async function action(msg) {
     case 'set_setting': {
       if (msg.key === 'autoResume' || msg.key === 'autoMerge' || msg.key === 'autoFix' || msg.key === 'autopilot') { settings[msg.key] = !!msg.value; if (msg.key === 'autopilot' && settings.autopilot) for (const [b, ag] of agents) if (!ag.pm && ag.status === 'done') queueMerge(b, 'checking…'); }
       else if (msg.key === 'testCmd') { settings.testCmd = String(msg.value || '').trim().slice(0, 300); testRes.clear(); }
+      else if (msg.key === 'level') { if (!['normal', 'sensitive'].includes(msg.value)) throw new Error('Unknown level'); settings.level = msg.value; events.add({ kind: 'setting', key: 'level', value: settings.level, by: msg.by || 'desktop' }); if (sensitive()) settings.autoMerge = false; }
+      else if (msg.key === 'askEdits') { settings.askEdits = !!msg.value; events.add({ kind: 'setting', key: 'askEdits', value: settings.askEdits }); }
+      else if (msg.key === 'sandbox') { if (sensitive() && !msg.value) throw new Error('A sensitive project always uses the sandbox.'); settings.sandbox = !!msg.value; events.add({ kind: 'setting', key: 'sandbox', value: settings.sandbox }); }
       else if (msg.key === 'maxAgents') settings.maxAgents = Math.min(8, Math.max(1, Math.round(Number(msg.value) || 2)));
       else if (['modelPm', 'modelBuilder', 'modelReviewer'].includes(msg.key)) { if (!MODELS.includes(msg.value)) throw new Error('Unknown model'); settings[msg.key] = msg.value; }
       else if (msg.key === 'budget') { settings.budget = Math.max(0, Math.round(Number(msg.value) || 0)); budgetStopped = false; }
@@ -1319,6 +1366,7 @@ async function onMessage(m) {
   try {
     if (!m || typeof m !== 'object') return;
     if (m.type === 'hello') return broadcast();
+    if (m.type === 'secret') { SANDBOX_TOKEN = typeof m.sandboxToken === 'string' ? m.sandboxToken : ''; return broadcast(); } // from the desktop app, never shown or saved here
     if (m.type === 'limit_pause') { if (!limitTimer || plan.resetsAt < m.resetsAt) pauseAll(m.resetsAt, 'usage limit reached in another project'); return; } // the allowance is shared by every project
     if (m.type === 'menu') out({ type: 'menu', rid: m.rid, data: await menuFor(m.branch) });
     else if (m.type === 'changes') out({ type: 'changes', branch: m.branch, data: await changesFor(m.branch).catch(e => ({ branch: m.branch, error: e.message })) });

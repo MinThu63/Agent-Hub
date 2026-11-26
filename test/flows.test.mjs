@@ -105,3 +105,26 @@ test('a QA worker may only write test files', { timeout: 60000 }, async () => {
     assert.match(said, /could not write src\/impl\.js/);
   } finally { killTree(s); }
 });
+
+test('a sensitive project asks before every command and never merges by itself', { timeout: 90000 }, async () => {
+  const repo = makeRepo(), s = startChild('server.mjs', [repo], tmp('data'), ENV);
+  try {
+    await s.waitFor(m => m.type === 'ready');
+    s.send({ type: 'set_setting', key: 'level', value: 'sensitive' });
+    s.send({ type: 'set_setting', key: 'askEdits', value: false });
+    await s.waitState(st => st.settings.level === 'sensitive' && st.sandbox.on, 10000, 'sensitive + sandbox on');
+    s.send({ type: 'start', branch: 'feat/s', prompt: 'RUN git status\nWRITE s.txt secret work' });
+    const st = await s.waitState(st => agentOf(st, 'feat/s')?.status === 'waiting', 15000, 'asked even for a harmless command');
+    assert.match(agentOf(st, 'feat/s').req.text, /git status/);
+    s.send({ type: 'resolve', id: agentOf(st, 'feat/s').req.id, allow: true });
+    await s.waitFor(m => m.type === 'toast' && /passed every check/.test(m.msg), 30000, 'ready, waiting for the boss');
+    await sleep(4000);
+    assert.ok(!s.state.merged.some(m => m.branch === 'feat/s'), 'not merged without the boss');
+    s.send({ type: 'push', branch: 'feat/s' });
+    const t = await s.waitFor(m => m.type === 'toast' && m.error && /pushing is turned off/.test(m.msg), 10000, 'push refused');
+    assert.ok(t);
+    s.send({ type: 'merge', branch: 'feat/s' });
+    await s.waitState(st => st.merged.some(m => m.branch === 'feat/s'), 20000, 'merged after the boss clicks');
+    assert.equal(git(repo, 'show', 'main:s.txt'), 'secret work');
+  } finally { killTree(s); }
+});

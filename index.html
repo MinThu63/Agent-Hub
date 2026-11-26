@@ -317,6 +317,9 @@
   #studioFlat{padding:24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;align-content:start}
   .sdesk{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card);cursor:pointer}.sdesk b{display:block;margin-bottom:4px}.sdesk small{color:var(--dim)}
   .srow{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+  .sbtok{display:flex;gap:6px;margin-top:8px}.sbtok input{flex:1;min-width:0}
+  .srow>span{flex:1;min-width:0}.srow>select,.srow>input[type=checkbox],.srow>input[type=number]{flex:none;width:auto}
+  label.chk{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px}
   .mrow{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.mrow label{font-size:12px;color:var(--dim)}.mrow select{margin-left:4px}
   .srow>span{flex:1;min-width:0}.srow input[type=checkbox]{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}.srow button{flex:none}.srow small{display:block;color:var(--dim);margin-top:2px;font-size:12px}
   .srow input[type=number]{width:90px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
@@ -474,6 +477,7 @@ function connect(){
     if(m.type==='hub_down'){live(false);return}
     if(m.type==='hub_restarted'){window.hub.send({type:'hub_hello'});return}
     if(m.type==='projects'){live(true);applyProjects(m.list);return}
+    if(m.type==='secret_status'){SB_SECRET=!!m.sandbox;return}
     if(m.type==='hub_added'){closeProjDlg();selectProject(m.id);return}
     if(m.type==='hub_error'){if(m.setup){showSetup(m.setup);return}const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
     const mine=!m.project||m.project===CUR;
@@ -506,7 +510,7 @@ function selectProject(id){if(!PROJ[id])return;
 function renderTop(){
   const ids=Object.keys(PROJ);
   $('#projbar').innerHTML=ids.map(id=>{const p=PROJ[id],n=p.state?needCount(p.state):0;
-    return `<button class="pj ${id===CUR&&!GLOBAL.includes(VIEW)?'on':''} ${p.status!=='online'?'off':''}" data-pj="${id}" title="${esc(p.path)}">${esc(p.name)}${n?`<i class="pn">${n}</i>`:p.status==='starting'?'<i class="pz">starting…</i>':p.status!=='online'?'<i class="pz">offline</i>':''}</button>`}).join('')+
+    return `<button class="pj ${id===CUR&&!GLOBAL.includes(VIEW)?'on':''} ${p.status!=='online'?'off':''}" data-pj="${id}" title="${esc(p.path)}${p.state?.settings?.level==='sensitive'?' — sensitive project':''}">${p.state?.settings?.level==='sensitive'?'🔒 ':''}${esc(p.name)}${n?`<i class="pn">${n}</i>`:p.status==='starting'?'<i class="pz">starting…</i>':p.status!=='online'?'<i class="pz">offline</i>':''}</button>`}).join('')+
     `<button class="pj add" id="pjAdd" title="Add a project">+ Project</button>`;
   $('#projbar').querySelectorAll('[data-pj]').forEach(b=>b.onclick=()=>{if(b.dataset.pj===CUR&&!GLOBAL.includes(VIEW))return;if(GLOBAL.includes(VIEW))VIEW='command';selectProject(b.dataset.pj)});
   $('#pjAdd').onclick=openProjDlg;
@@ -1595,6 +1599,8 @@ function setHtml(){
   const stale=S.stale||[];
   return `<div class="shd"><b>Settings — ${esc(S.repo)}</b><button id="setX" title="Close">×</button></div>
     <div class="srow" style="border-top:0"><span><b>Usage</b><small><a href="#" id="setUse">See what each agent used</a> — tokens, time and share of work.</small></span></div>
+    <div class="srow"><span><b>Sensitivity</b><small>${st.level==='sensitive'?'<b>Sensitive:</b> agents always run in the sandbox (no internet), every command asks you, nothing merges by itself, nothing is pushed, and previews are offline. Your code is still sent to Claude (Anthropic) to work on it.':'<b>Normal:</b> agents edit freely in their own folder; harmless commands run without asking; autopilot may merge finished work.'}</small>${st.level==='sensitive'?`<label class="chk"><input type="checkbox" id="setAskEd" ${st.askEdits!==false?'checked':''}> Ask me before every file edit too</label>`:''}</span><select id="setLvl"><option value="normal" ${st.level!=='sensitive'?'selected':''}>Normal</option><option value="sensitive" ${st.level==='sensitive'?'selected':''}>Sensitive</option></select></div>
+    <div class="srow"><span><b>Sandbox</b><small>Run this project's agents inside Docker: each sees only its own folder and cannot reach the internet (except Claude), and the tests run there too. Commands then run without asking you, because they can't touch your computer. Needs Docker Desktop and a sandbox sign-in.</small>${sbStatusHtml()}</span><input type="checkbox" id="setSb" ${st.sandbox||st.level==='sensitive'?'checked':''} ${st.level==='sensitive'?'disabled title="Always on for a sensitive project"':''}></div>
     <div class="srow"><span><b>Workers at once</b><small>How many agents may work at the same time. Your Claude plan's usage is shared by all of them, so fewer is often faster overall. Approved tasks beyond this wait their turn.</small></span><input type="number" id="setMax" min="1" max="8" value="${st.maxAgents||2}" style="width:70px"></div>
     <div class="srow"><span><b>Claude models</b><small>Per role. Opus is the strongest but uses your plan's allowance fastest; Haiku is the lightest.</small><div class="mrow">${[['modelPm','PM'],['modelBuilder','Builders'],['modelReviewer','Reviewer']].map(([k,l])=>`<label>${l} <select data-model="${k}">${['sonnet','opus','haiku'].map(m=>`<option ${st[k]===m?'selected':''}>${m}</option>`).join('')}</select></label>`).join(' ')}</div></span></div>
     <div class="srow"><span><b>Resume interrupted work</b><small>After the app restarts, agents that were working pick their task up again.</small></span><input type="checkbox" id="setRes" ${st.autoResume!==false?'checked':''}></div>
@@ -1607,11 +1613,26 @@ function setHtml(){
     <div class="srow"><span><b>Always-allowed commands</b><small>Commands you chose to stop being asked about in this project.</small>${(st.allow||[]).length?`<ul class="sup">${st.allow.map((c,i)=>`<li><span><code>${esc(c)}</code></span><button data-unallow="${i}">Remove</button></li>`).join('')}</ul>`:'<small>None yet. Use “Always allow this command” on a permission request.</small>'}</span></div>
     <div class="srow"><span><b>Setup check</b><small>Is everything installed and signed in?</small>${SETUP?SETUP.map(x=>`<div class="chk"><b style="color:${x.ok?'var(--ok,#3fb950)':'var(--wait,#d29922)'}">${x.ok?'✓':'!'}</b><span>${esc(x.label)} — ${esc(x.detail)}${x.fix?`<small>${esc(x.fix)}</small>`:''}</span></div>`).join(''):'<small>Not checked yet.</small>'}</span><button id="setChk">${SETUP?'Check again':'Check now'}</button></div>
     <div class="srow"><span><b>Clean up merged work</b><small>${stale.length?`Remove the finished branches and worktrees of: ${stale.map(esc).join(', ')}`:'Nothing left over from merged tasks.'}</small></span><button id="setClean" ${stale.length?'':'disabled'}>Clean up${stale.length?` (${stale.length})`:''}</button></div>`}
-function openSettings(){if(!S)return;const d=$('#setDlg');$('#setBody').innerHTML=setHtml();if(!d.open)d.showModal();wireSettings()}
+// The sandbox part of Settings: Docker, image and sign-in status (from the setup check), plus the sign-in field.
+let SB_SECRET=null;
+function sbStatusHtml(){
+  const it=id=>(SETUP||[]).find(x=>x.id===id),d=it('docker'),img=it('sandbox'),sig=it('sandbox-login');
+  const line=(x,label)=>x?`<div class="chk"><b style="color:${x.ok?'var(--ok,#3fb950)':'var(--wait,#d29922)'}">${x.ok?'✓':'!'}</b><span>${esc(label)} — ${esc(x.detail)}${x.ok?'':' · '+esc(x.fix)}</span></div>`:'';
+  const signed=SB_SECRET??!!sig?.ok;
+  return `${SETUP?line(d,'Docker')+line(img,'Sandbox image')+line(sig,'Sign-in'):'<div class="chk"><span>Checking Docker…</span></div>'}
+    ${d?.ok&&img&&!img.ok?'<button id="sbPrep" style="margin-top:6px">Prepare sandbox</button>':''}
+    <div class="sbtok"><input type="password" id="sbTok" placeholder="${signed?'Signed in — paste a new token to replace it':'Paste the token from: claude setup-token'}" autocomplete="off" spellcheck="false"><button id="sbSave">Save</button>${signed?'<button id="sbClear">Remove</button>':''}</div>`}
+function openSettings(){if(!S)return;const d=$('#setDlg');$('#setBody').innerHTML=setHtml();if(!d.open)d.showModal();wireSettings();send({type:'hub_check'})}
 function wireSettings(){
   $('#setX').onclick=()=>$('#setDlg').close();
   $('#setUse').onclick=e=>{e.preventDefault();$('#setDlg').close();setView('usage')};
   $('#setRes').onchange=e=>send({type:'set_setting',key:'autoResume',value:e.target.checked});
+  $('#setLvl').onchange=e=>{const v=e.target.value;if(v==='normal'&&!confirm('Make this project Normal?\n\nAgents will be able to run harmless commands and edit without asking, and autopilot may merge by itself.')){e.target.value='sensitive';return}send({type:'set_setting',key:'level',value:v})};
+  $('#setAskEd')&&($('#setAskEd').onchange=e=>send({type:'set_setting',key:'askEdits',value:e.target.checked}));
+  $('#setSb').onchange=e=>send({type:'set_setting',key:'sandbox',value:e.target.checked});
+  $('#sbPrep')&&($('#sbPrep').onclick=()=>{send({type:'hub_sandbox_prepare'});toast('Preparing the sandbox… the first time takes a few minutes.')});
+  $('#sbSave')&&($('#sbSave').onclick=async()=>{const v=$('#sbTok').value.trim();if(!v)return;try{await window.hub.setSecret('sandbox',v);$('#sbTok').value='';toast('Sandbox sign-in saved (encrypted by Windows).');send({type:'hub_check'})}catch(e){toast(String(e.message||e).replace(/^Error invoking remote method[^:]*: (Error: )?/,''),true)}});
+  $('#sbClear')&&($('#sbClear').onclick=async()=>{await window.hub.setSecret('sandbox','');toast('Sandbox sign-in removed.');send({type:'hub_check'})});
   $('#setMax').onchange=e=>send({type:'set_setting',key:'maxAgents',value:Math.min(8,Math.max(1,Number(e.target.value)||2))});
   $('#setBody').querySelectorAll('[data-model]').forEach(s=>s.onchange=()=>send({type:'set_setting',key:s.dataset.model,value:s.value}));
   $('#setAuto').onchange=e=>{if(e.target.checked&&!confirm('Merge small changes into '+S.main+' automatically once a reviewer approves them?\n\nYou can turn this off any time.')){e.target.checked=false;return}send({type:'set_setting',key:'autoMerge',value:e.target.checked})};

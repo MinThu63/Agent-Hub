@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { ensureSandbox, sandboxStatus } from './core/sandbox.mjs';
 
 if (typeof process.send !== 'function') { console.error('Agent Hub runs inside the desktop app. Start it with: npm start'); process.exit(1); }
 // The app may send messages before the saved projects are loaded; hold them until then.
@@ -20,6 +21,7 @@ const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, 'server.mjs');
 const repoArgs = process.argv.slice(2);
+const SECRETS = { sandboxToken: '' }; // given by the desktop app; passed to project servers in memory only
 const STORE_DIR = process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub');
 // one-time migration of data from the old folder name
 try { const old = path.join(HERE, '.agent-graph'); if (!process.env.AGENT_HUB_DATA && fs.existsSync(old) && !fs.existsSync(STORE_DIR)) fs.renameSync(old, STORE_DIR); } catch {}
@@ -107,7 +109,7 @@ function killTree(proc) {
 
 function onChild(pr, m) {
   if (!m || typeof m !== 'object') return;
-  if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; pr.restarts = 0; broadcastProjects(); return; }
+  if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; pr.restarts = 0; toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken }); broadcastProjects(); return; }
   if (m.type === 'state') pr.state = m.state;
   if (m.type === 'limit') { // the Claude usage allowance is shared by every project: pause them all until it resets
     for (const o of projects.values()) if (o !== pr) toChild(o, { type: 'limit_pause', resetsAt: m.resetsAt });
@@ -171,6 +173,10 @@ async function setupCheck() {
     const signed = s.ok && !/not logged in|logged out|no account/i.test(s.out) && !/"loggedIn"\s*:\s*false/i.test(s.out);
     add('claude-login', 'Claude sign-in', signed, signed ? 'Signed in' : 'Not signed in', 'Open a terminal and run: claude auth login');
   }
+  const sb = await sandboxStatus().catch(() => ({}));
+  add('docker', 'Docker (for the sandbox)', !!sb.running, sb.running ? sb.version : sb.installed ? 'Installed, but Docker Desktop is not running' : 'Not installed', sb.installed ? 'Start Docker Desktop.' : 'Install Docker Desktop (WSL2) to run agents in a sandbox. Optional for normal projects.');
+  if (sb.running) add('sandbox', 'Sandbox image', !!(sb.image && sb.network && sb.proxy), sb.image && sb.network && sb.proxy ? 'Ready (agents have no network except Claude)' : 'Not prepared yet', 'Press "Prepare sandbox" in Settings (first time takes a few minutes).');
+  add('sandbox-login', 'Sandbox sign-in', !!SECRETS.sandboxToken, SECRETS.sandboxToken ? 'Set (stored encrypted by Windows)' : 'Not set', 'Run "claude setup-token" in a terminal and paste the token in Settings → Sandbox.');
   return items;
 }
 
@@ -181,6 +187,16 @@ async function onAppMessage(m) {
     if (m.type === 'hub_hello') { // the window (re)loaded: send it everything it needs
       broadcast({ type: 'projects', list: [...projects.values()].map(summary) });
       for (const pr of projects.values()) if (pr.state) broadcast({ type: 'state', project: pr.id, state: pr.state });
+      return;
+    }
+    if (m.type === 'hub_secret') { // from the desktop app only (the window cannot send this: it goes through main, which drops it)
+      SECRETS.sandboxToken = typeof m.sandboxToken === 'string' ? m.sandboxToken : '';
+      for (const pr of projects.values()) toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken });
+      return;
+    }
+    if (m.type === 'hub_sandbox_prepare') {
+      ensureSandbox(msg => broadcast({ type: 'toast', msg })).then(() => setupCheck()).then(items => broadcast({ type: 'hub_check', items }))
+        .catch(e => broadcast({ type: 'toast', msg: 'Sandbox: ' + e.message, error: true }));
       return;
     }
     if (m.type === 'hub_add') {

@@ -1,7 +1,7 @@
 // Agent Hub desktop app. Starts the hub (with the system's Node) as a child process and talks to it over a
 // private IPC channel. Nothing listens on a network port: the window loads the UI from the app's own
 // app:// address, and branch previews are served from preview:// addresses by this process.
-import { app, BrowserWindow, ipcMain, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, shell } from 'electron';
 import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -55,16 +55,37 @@ function startHub() {
 }
 function onHubMessage(m) {
   if (!m || typeof m !== 'object') return;
-  if (m.type === 'projects') hubRestarts = 0;
-  if (m.type === 'preview') return openPreview(m.project, m.branch, m.dir);
+  if (m.type === 'projects') { hubRestarts = 0; sendSecretsToHub(); }
+  if (m.type === 'preview') return openPreview(m.project, m.branch, m.dir, !!m.offline);
   if (m.type === 'preview_stop') return closePreview(m.project, m.branch);
   toWindow(m);
 }
+
+// ---------- secrets: the sandbox's Claude sign-in, encrypted by Windows (DPAPI) for this user ----------
+// The window can set or clear it and learn whether one is set, never read it back. Only the hub (and from there the
+// project servers, in memory) receive it, to hand to agent containers.
+const SECRET_FILE = () => path.join(app.getPath('userData'), 'sandbox-token.bin');
+function readSecret() { try { return safeStorage.decryptString(fs.readFileSync(SECRET_FILE())); } catch { return ''; } }
+function sendSecretsToHub() { try { hub?.connected && hub.send({ type: 'hub_secret', sandboxToken: readSecret() }); } catch {} toWindow({ type: 'secret_status', sandbox: !!readSecret() }); }
+const fromMainWindow = e => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
+ipcMain.handle('secret:set', (e, name, value) => {
+  if (!fromMainWindow(e) || name !== 'sandbox') return false;
+  const v = String(value || '').trim();
+  if (!v) { try { fs.unlinkSync(SECRET_FILE()); } catch {} }
+  else {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption is not available, so the token cannot be stored safely.');
+    if (!/^[\w.-]{20,400}$/.test(v)) throw new Error('That does not look like a Claude token (run: claude setup-token).');
+    fs.mkdirSync(path.dirname(SECRET_FILE()), { recursive: true }); fs.writeFileSync(SECRET_FILE(), safeStorage.encryptString(v));
+  }
+  sendSecretsToHub(); return true;
+});
+ipcMain.handle('secret:status', e => fromMainWindow(e) ? { sandbox: !!readSecret() } : null);
 
 // Only the app's own window may talk to the hub.
 ipcMain.on('hub:send', (e, msg) => {
   if (!win || e.sender !== win.webContents || !e.senderFrame || e.senderFrame !== win.webContents.mainFrame) return;
   if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+  if (msg.type === 'hub_secret') return; // secrets reach the hub only from this process (see sendSecretsToHub)
   try { hub?.connected && hub.send(msg); } catch {}
 });
 
@@ -87,12 +108,12 @@ function serveApp(req) {
 
 // ---------- preview:// — one private address per open preview, serving only that worktree's files ----------
 const previews = new Map(); // token -> { project, branch, dir, win }
-function openPreview(project, branch, dir) {
+function openPreview(project, branch, dir, offline = false) {
   for (const [t, p] of previews) if (p.project === project && p.branch === branch && p.win && !p.win.isDestroyed()) { p.win.focus(); return; }
   if (!dir || !fs.existsSync(dir)) return toWindow({ type: 'toast', project, msg: 'That worktree is gone.', error: true });
   const token = crypto.randomBytes(12).toString('hex');
   const pw = new BrowserWindow({ width: 1100, height: 780, title: `Preview: ${branch}`, icon: ICON, autoHideMenuBar: true,
-    webPreferences: { partition: 'preview', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
+    webPreferences: { partition: offline ? 'preview-offline' : 'preview', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
   previews.set(token, { project, branch, dir, win: pw });
   lockNavigation(pw, url => url.startsWith(`preview://${token}/`));
   pw.on('closed', () => previews.delete(token));
@@ -123,10 +144,14 @@ function hardenSessions() {
   // The app window may show desktop notifications and nothing else (no camera, mic, location, …). Previews get nothing.
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'notifications' && wc === win?.webContents));
   session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'notifications' && !!win && wc === win.webContents);
-  const pv = session.fromPartition('preview');
-  pv.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
-  pv.setPermissionCheckHandler(() => false);
-  pv.protocol.handle('preview', servePreview);
+  for (const part of ['preview', 'preview-offline']) {
+    const pv = session.fromPartition(part);
+    pv.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    pv.setPermissionCheckHandler(() => false);
+    pv.protocol.handle('preview', servePreview);
+  }
+  // Previews of sensitive or sandboxed projects get no network: the page can't send anything anywhere.
+  session.fromPartition('preview-offline').webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(preview|devtools|data|blob):/.test(d.url) }));
   protocol.handle('app', serveApp);
   // The app window never talks to the network.
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|devtools|chrome-extension):/.test(d.url) && !d.url.startsWith('data:') && !d.url.startsWith('blob:') }));

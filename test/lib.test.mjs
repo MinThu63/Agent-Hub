@@ -91,3 +91,9 @@ test('the app window policy allows only its own scripts and no network', async (
   assert.match(csp, /connect-src 'none'/); assert.match(csp, /default-src 'none'/);
   assert.ok(!/unsafe-inline[^;]*;?/.test(csp.split(';').find(d => d.trim().startsWith('script-src'))), 'inline scripts need their hash');
 });
+
+test('script fingerprints match whether index.html has Windows or Unix line endings', async () => {
+  const { appCsp } = await import('../lib.mjs');
+  const lf = appCsp('<script>a()\nb()</script>'), crlf = appCsp('<script>a()\r\nb()</script>');
+  assert.equal(crlf, lf, 'browsers hash the LF version, so a CRLF checkout must give the same policy');
+});

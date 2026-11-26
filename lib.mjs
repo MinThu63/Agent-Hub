@@ -117,9 +117,11 @@ const safeDecode = s => { try { return decodeURIComponent(s); } catch { return n
 
 // Content Security Policy for the app window: only the app's own files, inline scripts only when their exact
 // hash matches (so injected script can't run), no network at all. Styles stay inline (the UI builds them).
+// Browsers turn Windows line endings (CRLF) into LF before checking a script's hash, and git may check index.html
+// out with CRLF on Windows, so the hash is taken over the LF version.
 export function appCsp(html) {
   const hashes = [...String(html).matchAll(/<script>([\s\S]*?)<\/script>/g)]
-    .map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+    .map(m => `'sha256-${crypto.createHash('sha256').update(m[1].replace(/\r\n?/g, '\n')).digest('base64')}'`);
   return ["default-src 'none'", `script-src 'self' ${hashes.join(' ')}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
     "font-src 'self' data:", "connect-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-src 'none'", "worker-src 'none'"].join('; ');
 }

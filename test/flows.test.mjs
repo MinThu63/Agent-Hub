@@ -174,3 +174,16 @@ test('a task over its time budget is stopped, and Stop all stops everything', { 
     assert.match(agentOf(st2, 'feat/c').error, /budget/);
   } finally { killTree(s); }
 });
+
+test('a crash report about Agent Hub itself lands in its own PM chat', { timeout: 60000 }, async () => {
+  const repo = makeRepo({ 'package.json': JSON.stringify({ name: 'agent-hub' }), 'main.mjs': '', 'hub.mjs': '' });
+  const s = startChild('server.mjs', [repo], tmp('data'), ENV);
+  try {
+    await s.waitFor(m => m.type === 'ready');
+    const st0 = await s.waitState(st => st.self === true, 10000, 'knows it is Agent Hub\'s own project');
+    assert.equal(st0.self, true);
+    s.send({ type: 'self_report', where: 'window', text: "TypeError: Cannot read properties of undefined (reading 'x')", version: '1.0.42' });
+    const st = await s.waitState(st => st.pm?.log.some(e => /reported a problem in its window/.test(e.text)), 10000, 'the note in the PM chat');
+    assert.match(st.pm.log.find(e => /reported a problem/.test(e.text)).text, /TypeError/);
+  } finally { killTree(s); }
+});

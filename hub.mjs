@@ -10,6 +10,7 @@ import { spawn, spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { ensureSandbox, sandboxStatus } from './core/sandbox.mjs';
+import { isSelfRepo, buildRelease, listReleases } from './core/release.mjs';
 
 if (typeof process.send !== 'function') { console.error('Agent Hub runs inside the desktop app. Start it with: npm start'); process.exit(1); }
 // The app may send messages before the saved projects are loaded; hold them until then.
@@ -21,6 +22,8 @@ const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, 'server.mjs');
 const repoArgs = process.argv.slice(2);
+const RELEASES = process.env.AGENT_HUB_RELEASES || path.join(process.env.AGENT_HUB_DATA || path.join(path.dirname(fileURLToPath(import.meta.url)), '.agent-hub'), 'releases');
+let releasing = null; // { project, stage, detail } while a release is being built
 const SECRETS = { sandboxToken: '' }; // given by the desktop app; passed to project servers in memory only
 const STORE_DIR = process.env.AGENT_HUB_DATA || path.join(HERE, '.agent-hub');
 // one-time migration of data from the old folder name
@@ -131,6 +134,7 @@ async function startProject(pr) {
     pr.proc = null;
     if (!projects.has(pr.id)) return; // removed on purpose
     pr.status = 'offline'; pr.error = `Stopped (code ${code}). ${tail.trim().split('\n').slice(-2).join(' ')}`.slice(0, 300);
+    if (code) crash('project server', `The project server for "${pr.name}" stopped with exit code ${code}. Last output:\n${tail.trim().slice(-1200)}`);
     broadcastProjects();
     if (pr.restarts++ < 5) setTimeout(() => { if (projects.has(pr.id) && !pr.proc) startProject(pr); }, 2500);
   });
@@ -194,6 +198,18 @@ async function onAppMessage(m) {
       for (const pr of projects.values()) toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken });
       return;
     }
+    if (m.type === 'hub_crash') { crash(m.where || 'app', m.text || ''); return; }
+    if (m.type === 'hub_releases') { broadcast(releaseInfo()); return; }
+    if (m.type === 'hub_release_build') { // build a release from Agent Hub's own project (the dev copy)
+      const pr = projects.get(m.project);
+      if (!pr || !isSelfRepo(pr.path)) return broadcast({ type: 'toast', msg: 'Releases can only be built from Agent Hub\'s own project.', error: true });
+      if (releasing) return broadcast({ type: 'toast', msg: 'A release is already being built.', error: true });
+      releasing = { project: pr.id, stage: 'check', detail: 'Starting…' }; broadcast(releaseInfo());
+      buildRelease(pr.path, RELEASES, (stage, detail) => { releasing = { project: pr.id, stage, detail }; broadcast(releaseInfo()); })
+        .then(r => { releasing = null; broadcast({ type: 'toast', msg: `✓ Version ${r.version} passed its tests and health check and is ready to install (Settings → Releases).` }); broadcast(releaseInfo()); })
+        .catch(e => { releasing = null; broadcast({ type: 'toast', msg: 'Release stopped: ' + e.message, error: true }); broadcast({ ...releaseInfo(), failed: { msg: e.message, out: e.out || '' } }); });
+      return;
+    }
     if (m.type === 'hub_stop_all') { // the big red button: every project at once
       for (const pr of projects.values()) toChild(pr, { type: 'stop_all', by: m.by || 'desktop' });
       return;
@@ -214,6 +230,19 @@ async function onAppMessage(m) {
       if (!pr || !toChild(pr, rest)) broadcast({ type: 'toast', msg: `${pr?.name || 'That project'} isn't running right now`, error: true });
     }
   } catch (e) { broadcast({ type: 'toast', msg: e.message, error: true }); }
+}
+
+// ---------- releases and crash reports (self-improvement) ----------
+const releaseInfo = () => ({ type: 'releases', current: process.env.AGENT_HUB_VERSION || '', list: listReleases(RELEASES).map(r => ({ version: r.version, commit: r.commit, builtAt: r.builtAt, good: r.good })), building: releasing,
+  self: [...projects.values()].filter(p => isSelfRepo(p.path)).map(p => p.id) });
+const CRASHES = path.join(STORE_DIR, 'crashes.jsonl'), recentCrash = new Map();
+// A crash is kept on disk and, when Agent Hub's own project is open, handed to its PM to look into (it can only propose a fix).
+function crash(where, text) {
+  const sig = (where + ':' + text).replace(/\d+/g, '#').slice(0, 160);
+  if (Date.now() - (recentCrash.get(sig) || 0) < 10 * 60 * 1000) return; // the same problem at most once per 10 minutes
+  recentCrash.set(sig, Date.now());
+  try { fs.mkdirSync(STORE_DIR, { recursive: true }); fs.appendFileSync(CRASHES, JSON.stringify({ t: Date.now(), where, text: String(text).slice(0, 3000), version: process.env.AGENT_HUB_VERSION || '' }) + '\n'); } catch {}
+  for (const pr of projects.values()) if (isSelfRepo(pr.path)) toChild(pr, { type: 'self_report', where, text: String(text).slice(0, 3000), version: process.env.AGENT_HUB_VERSION || '' });
 }
 
 // ---------- startup / shutdown ----------

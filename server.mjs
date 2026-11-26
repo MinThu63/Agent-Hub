@@ -16,6 +16,8 @@ import { classifyError, kindOfSdkError, limitFromEvent, resetFromText, retryDela
 import { validatePlan, validateActions, BRANCH_RE } from './core/plan.mjs';
 import { pmTools, PM_TOOL_NAMES } from './core/pmtools.mjs';
 import { scanSecrets, riskyChanges, findingsKey } from './core/gate.mjs';
+import { isSelfRepo } from './core/release.mjs';
+const SELF = isSelfRepo(REPO_ARG()); function REPO_ARG() { return path.resolve(process.argv[2] || '.'); } // is this Agent Hub's own source (the dev copy)?
 
 if (typeof process.send !== 'function') { console.error('server.mjs is started by Agent Hub (desktop app), not on its own.'); process.exit(1); }
 // Messages from the hub can arrive before startup has finished; hold them until the project is loaded.
@@ -122,7 +124,7 @@ async function readState() {
   for (const w of worktrees) w.merged = stale.includes(w.br);
   const use = a => ({ name: a.pm ? 'PM' : a.branch, h: a.h, tok: tokOf(a), cached: a.tok?.c || 0, turns: a.turns || 0, busy: a.busy || 0, calls: a.calls || 0, status: a.status, since: (a.status === 'running' || a.status === 'waiting') ? a.since || 0 : 0 });
   const usage = { total: totalTokens(), hist: tokHist.slice(-200), gone, items: [...[...agents.values()].filter(a => !a.pm).map(use), ...(pm ? [use(pm)] : [])] };
-  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings, plan: { ...plan }, working: workingCount(), sandbox: { on: sandboxOn(), signedIn: !!SANDBOX_TOKEN } };
+  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings, plan: { ...plan }, working: workingCount(), sandbox: { on: sandboxOn(), signedIn: !!SANDBOX_TOKEN }, self: SELF };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, role: a.role || (a.pm ? 'pm' : 'builder'), model: a.model || '', beat: a.beat || 0, stalled: !!a.stallNoted, pauseUntil: a.pauseUntil || 0, taskUnknown: !!a.taskUnknown, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
   prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12),
@@ -1405,6 +1407,18 @@ async function action(msg) {
     }
   }
 }
+// Agent Hub reported a crash or error about itself (this project is its source). It goes into the PM's chat; a PM that is
+// already working is asked to look into it and propose a fix (the boss approves it like any plan). Nothing runs on its own.
+function selfReport(m) {
+  const text = `Agent Hub ${m.version ? 'v' + m.version + ' ' : ''}reported a problem in its ${m.where || 'app'}:\n${String(m.text || '').slice(0, 1500)}`;
+  events.add({ kind: 'self_report', where: m.where || '', version: m.version || '', text: String(m.text || '').slice(0, 300) });
+  if (!pm) pm = newPm([], { started: false });
+  addLog(pm, text + '\n\nAsk me to fix it, for example: "Find the cause of this crash and propose a fix."', 'note');
+  if (pm.started && pm.status !== 'idle' && pm.status !== 'paused') pmEvent({ branch: 'agent-hub', h: 'app' }, 'crash report from the running app', String(m.text || '').slice(0, 600) + ' — find the cause in this repository and propose a fix plan (a NEW branch; include a test that reproduces it).');
+  notify('Agent Hub reported a problem with itself — it is in the PM chat of its own project.', true);
+  broadcast();
+}
+
 // Stop everything in this project at once: every agent and the PM stop (their work is kept), the merge queue is
 // emptied, and approved tasks that had not started yet must be approved again.
 function stopAll(by = 'desktop') {
@@ -1437,6 +1451,7 @@ async function onMessage(m) {
     if (!m || typeof m !== 'object') return;
     if (m.type === 'hello') return broadcast();
     if (m.type === 'secret') { SANDBOX_TOKEN = typeof m.sandboxToken === 'string' ? m.sandboxToken : ''; return broadcast(); } // from the desktop app, never shown or saved here
+    if (m.type === 'self_report') return selfReport(m);
     if (m.type === 'stop_all') { stopAll(m.by || 'desktop'); return broadcast(); }
     if (m.type === 'limit_pause') { if (!limitTimer || plan.resetsAt < m.resetsAt) pauseAll(m.resetsAt, 'usage limit reached in another project'); return; } // the allowance is shared by every project
     if (m.type === 'menu') out({ type: 'menu', rid: m.rid, data: await menuFor(m.branch) });

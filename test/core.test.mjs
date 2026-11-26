@@ -86,3 +86,20 @@ test('merge gate: a real key is caught even when the line also mentions example.
   const ok = "diff --git a/s.js b/s.js\n--- a/s.js\n+++ b/s.js\n@@ -0,0 +2 @@\n+const password = process.env.DB_PASSWORD;\n+const apiKey = 'your_api_key_here';\n";
   assert.equal(scanSecrets(ok).length, 0);
 });
+
+test('rollback: a version that keeps failing to start goes back to the last good one', async () => {
+  const { bootDecision, cmpVer, MAX_TRIES, listReleases, isSelfRepo } = await import('../core/release.mjs');
+  const releases = [{ version: '1.0.90', good: false }, { version: '1.0.80', good: true }, { version: '1.0.70', good: true }];
+  let boot = null;
+  for (let i = 1; i <= MAX_TRIES; i++) { const d = bootDecision(boot, '1.0.90', releases); assert.equal(d.action, 'run', `start ${i}`); boot = d.boot; }
+  const d = bootDecision(boot, '1.0.90', releases);
+  assert.equal(d.action, 'rollback'); assert.equal(d.to.version, '1.0.80');
+  assert.equal(bootDecision({ version: '1.0.90', attempts: 9, ok: true }, '1.0.90', releases).action, 'run', 'a version that started fine once is kept');
+  assert.equal(bootDecision({ version: '1.0.90', attempts: 9, ok: false }, '1.0.90', [{ version: '1.0.90', good: false }]).action, 'run', 'nothing good to go back to');
+  assert.ok(cmpVer('1.0.10', '1.0.9') > 0);
+  const dir = tmp('rel'); fs.mkdirSync(path.join(dir, '1.0.5')); fs.writeFileSync(path.join(dir, '1.0.5', 'release.json'), JSON.stringify({ version: '1.0.5', commit: 'abc', builtAt: 1 }));
+  fs.writeFileSync(path.join(dir, '1.0.5', 'Agent-Hub-Setup.exe'), 'x'); fs.writeFileSync(path.join(dir, '1.0.5', 'good'), '1');
+  assert.deepEqual(listReleases(dir).map(r => [r.version, r.good]), [['1.0.5', true]]);
+  assert.equal(isSelfRepo(path.resolve('.')), true, 'this repository is Agent Hub itself');
+  assert.equal(isSelfRepo(dir), false);
+});

@@ -483,6 +483,7 @@ function connect(){
     if(m.type==='hub_restarted'){window.hub.send({type:'hub_hello'});return}
     if(m.type==='projects'){live(true);applyProjects(m.list);return}
     if(m.type==='secret_status'){SB_SECRET=!!m.sandbox;return}
+    if(m.type==='releases'){REL=m;if($('#setDlg').open&&S?.self){$('#setBody').innerHTML=setHtml();wireSettings()}return}
     if(m.type==='hub_added'){closeProjDlg();selectProject(m.id);return}
     if(m.type==='hub_error'){if(m.setup){showSetup(m.setup);return}const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
     const mine=!m.project||m.project===CUR;
@@ -1630,6 +1631,7 @@ function setHtml(){
   const stale=S.stale||[];
   return `<div class="shd"><b>Settings — ${esc(S.repo)}</b><button id="setX" title="Close">×</button></div>
     <div class="srow" style="border-top:0"><span><b>Usage</b><small><a href="#" id="setUse">See what each agent used</a> — tokens, time and share of work.</small></span></div>
+    ${S.self?releasesHtml():''}
     <div class="srow"><span><b>Sensitivity</b><small>${st.level==='sensitive'?'<b>Sensitive:</b> agents always run in the sandbox (no internet), every command asks you, nothing merges by itself, nothing is pushed, and previews are offline. Your code is still sent to Claude (Anthropic) to work on it.':'<b>Normal:</b> agents edit freely in their own folder; harmless commands run without asking; autopilot may merge finished work.'}</small>${st.level==='sensitive'?`<label class="chk"><input type="checkbox" id="setAskEd" ${st.askEdits!==false?'checked':''}> Ask me before every file edit too</label>`:''}</span><select id="setLvl"><option value="normal" ${st.level!=='sensitive'?'selected':''}>Normal</option><option value="sensitive" ${st.level==='sensitive'?'selected':''}>Sensitive</option></select></div>
     <div class="srow"><span><b>Sandbox</b><small>Run this project's agents inside Docker: each sees only its own folder and cannot reach the internet (except Claude), and the tests run there too. Commands then run without asking you, because they can't touch your computer. Needs Docker Desktop and a sandbox sign-in.</small>${sbStatusHtml()}</span><input type="checkbox" id="setSb" ${st.sandbox||st.level==='sensitive'?'checked':''} ${st.level==='sensitive'?'disabled title="Always on for a sensitive project"':''}></div>
     <div class="srow"><span><b>Require a review before merging</b><small>A fresh reviewer must approve the latest version of every branch. Autopilot asks for it by itself. Always on in a sensitive project.</small></span><input type="checkbox" id="setRR" ${st.requireReview||st.level==='sensitive'?'checked':''} ${st.level==='sensitive'?'disabled':''}></div>
@@ -1646,6 +1648,18 @@ function setHtml(){
     <div class="srow"><span><b>Always-allowed commands</b><small>Commands you chose to stop being asked about in this project.</small>${(st.allow||[]).length?`<ul class="sup">${st.allow.map((c,i)=>`<li><span><code>${esc(c)}</code></span><button data-unallow="${i}">Remove</button></li>`).join('')}</ul>`:'<small>None yet. Use “Always allow this command” on a permission request.</small>'}</span></div>
     <div class="srow"><span><b>Setup check</b><small>Is everything installed and signed in?</small>${SETUP?SETUP.map(x=>`<div class="chk"><b style="color:${x.ok?'var(--ok,#3fb950)':'var(--wait,#d29922)'}">${x.ok?'✓':'!'}</b><span>${esc(x.label)} — ${esc(x.detail)}${x.fix?`<small>${esc(x.fix)}</small>`:''}</span></div>`).join(''):'<small>Not checked yet.</small>'}</span><button id="setChk">${SETUP?'Check again':'Check now'}</button></div>
     <div class="srow"><span><b>Clean up merged work</b><small>${stale.length?`Remove the finished branches and worktrees of: ${stale.map(esc).join(', ')}`:'Nothing left over from merged tasks.'}</small></span><button id="setClean" ${stale.length?'':'disabled'}>Clean up${stale.length?` (${stale.length})`:''}</button></div>`}
+// Releases (only in Agent Hub's own project): the installed app is the stable copy; this project is the dev copy.
+let REL=null;
+function releasesHtml(){
+  const r=REL,cur=r?.current||'';
+  const b=r?.building,f=r?.failed;
+  const rows=(r?.list||[]).map(x=>{const newer=cmpV(x.version,cur)>0,same=x.version===cur;
+    return `<li><b>${esc(x.version)}</b> <code>${esc(x.commit||'')}</code> · ${esc(new Date(x.builtAt).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))} · ${x.good?'<span style="color:var(--done)">started fine</span>':'not run yet'}${same?' · <b>installed</b>':''} ${same?'':`<button data-rinst="${esc(x.version)}" data-why="${newer?'install':'rollback'}">${newer?'Install':'Roll back to this'}</button>`}</li>`}).join('');
+  return `<div class="srow"><span><b>Releases — updating Agent Hub itself</b><small>This project is Agent Hub's own source. Agents change it like any project; your installed app only changes when you install a release. A release is built only if the tests pass and the new version starts and passes a health check. If an installed version fails to start properly 3 times, the app goes back to the last good one by itself.</small>
+    <div class="chk"><span>Installed version: <b>${esc(cur||'?')}</b></span></div>
+    ${b?`<div class="chk"><span>⏳ ${esc(b.detail)}</span></div>`:''}${f?`<div class="warn">${esc(f.msg)}${f.out?`<pre style="max-height:160px;overflow:auto;font-size:11px">${esc(f.out.slice(-1500))}</pre>`:''}</div>`:''}
+    ${rows?`<ul class="sup">${rows}</ul>`:'<div class="chk"><span>No releases built yet.</span></div>'}</span><button id="relBuild" ${b?'disabled':''}>Build a release</button></div>`}
+const cmpV=(a,b)=>{const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<3;i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)-(y[i]||0);return 0};
 // The sandbox part of Settings: Docker, image and sign-in status (from the setup check), plus the sign-in field.
 let SB_SECRET=null;
 function sbStatusHtml(){
@@ -1655,13 +1669,15 @@ function sbStatusHtml(){
   return `${SETUP?line(d,'Docker')+line(img,'Sandbox image')+line(sig,'Sign-in'):'<div class="chk"><span>Checking Docker…</span></div>'}
     ${d?.ok&&img&&!img.ok?'<button id="sbPrep" style="margin-top:6px">Prepare sandbox</button>':''}
     <div class="sbtok"><input type="password" id="sbTok" placeholder="${signed?'Signed in — paste a new token to replace it':'Paste the token from: claude setup-token'}" autocomplete="off" spellcheck="false"><button id="sbSave">Save</button>${signed?'<button id="sbClear">Remove</button>':''}</div>`}
-function openSettings(){if(!S)return;const d=$('#setDlg');$('#setBody').innerHTML=setHtml();if(!d.open)d.showModal();wireSettings();send({type:'hub_check'})}
+function openSettings(){if(!S)return;const d=$('#setDlg');$('#setBody').innerHTML=setHtml();if(!d.open)d.showModal();wireSettings();send({type:'hub_check'});if(S.self)send({type:'hub_releases'})}
 function wireSettings(){
   $('#setX').onclick=()=>$('#setDlg').close();
   $('#setUse').onclick=e=>{e.preventDefault();$('#setDlg').close();setView('usage')};
   $('#setRes').onchange=e=>send({type:'set_setting',key:'autoResume',value:e.target.checked});
   $('#setLvl').onchange=e=>{const v=e.target.value;if(v==='normal'&&!confirm('Make this project Normal?\n\nAgents will be able to run harmless commands and edit without asking, and autopilot may merge by itself.')){e.target.value='sensitive';return}send({type:'set_setting',key:'level',value:v})};
   $('#setAskEd')&&($('#setAskEd').onchange=e=>send({type:'set_setting',key:'askEdits',value:e.target.checked}));
+  $('#relBuild')&&($('#relBuild').onclick=()=>{send({type:'hub_release_build',project:CUR});toast('Building a release: tests, health check, then the installer. This takes a few minutes.')});
+  $('#setBody').querySelectorAll('[data-rinst]').forEach(b=>b.onclick=()=>{const v=b.dataset.rinst,rb=b.dataset.why==='rollback';if(!confirm(rb?`Go back to version ${v}?\n\nAgent Hub will close, install it, and start again. Agents that are working stop (their work is kept).`:`Install version ${v}?\n\nAgent Hub will close, install it, and start again. Agents that are working stop (their work is kept). If it fails to start properly, the app goes back to this version by itself.`))return;window.hub.send({type:'app_install',version:v,why:rb?'rollback':'install'})});
   $('#setSb').onchange=e=>send({type:'set_setting',key:'sandbox',value:e.target.checked});
   $('#sbPrep')&&($('#sbPrep').onclick=()=>{send({type:'hub_sandbox_prepare'});toast('Preparing the sandbox… the first time takes a few minutes.')});
   $('#sbSave')&&($('#sbSave').onclick=async()=>{const v=$('#sbTok').value.trim();if(!v)return;try{await window.hub.setSecret('sandbox',v);$('#sbTok').value='';toast('Sandbox sign-in saved (encrypted by Windows).');send({type:'hub_check'})}catch(e){toast(String(e.message||e).replace(/^Error invoking remote method[^:]*: (Error: )?/,''),true)}});

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { previewResponse, appCsp } from './lib.mjs';
+import { bootDecision, listReleases } from './core/release.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ICON = path.join(HERE, 'build', 'icon.png');
@@ -35,6 +36,7 @@ function hubEnv() {
   if (!env.CLAUDE_BIN) {
     try { env.CLAUDE_BIN = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim(); } catch {}
   }
+  env.AGENT_HUB_RELEASES = RELEASES(); env.AGENT_HUB_VERSION = app.getVersion();
   return env;
 }
 const NODE = findNode();
@@ -48,14 +50,14 @@ function startHub() {
     if (hub !== me) return;
     hub = null;
     if (quitting) return;
-    toWindow({ type: 'hub_down' });
+    toWindow({ type: 'hub_down' }); reportCrash('hub', `The hub process stopped (exit code ${code}).`);
     if (hubRestarts++ < 5) setTimeout(() => { if (!quitting) { startHub(); toWindow({ type: 'hub_restarted' }); } }, 1500);
     else console.error(`The hub stopped (code ${code}) and could not be restarted.`);
   });
 }
 function onHubMessage(m) {
   if (!m || typeof m !== 'object') return;
-  if (m.type === 'projects') { hubRestarts = 0; sendSecretsToHub(); }
+  if (m.type === 'projects') { hubRestarts = 0; sendSecretsToHub(); healthy('hub'); }
   if (m.type === 'preview') return openPreview(m.project, m.branch, m.dir, !!m.offline);
   if (m.type === 'preview_stop') return closePreview(m.project, m.branch);
   toWindow(m);
@@ -86,6 +88,7 @@ ipcMain.on('hub:send', (e, msg) => {
   if (!win || e.sender !== win.webContents || !e.senderFrame || e.senderFrame !== win.webContents.mainFrame) return;
   if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
   if (msg.type === 'hub_secret') return; // secrets reach the hub only from this process (see sendSecretsToHub)
+  if (msg.type === 'app_install') return installRelease(msg.version, msg.why === 'rollback' ? 'rollback' : 'install');
   try { hub?.connected && hub.send(msg); } catch {}
 });
 
@@ -157,18 +160,69 @@ function hardenSessions() {
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|devtools|chrome-extension):/.test(d.url) && !d.url.startsWith('data:') && !d.url.startsWith('blob:') }));
 }
 
+// ---------- stable copy: health-checked starts, approved installs, automatic rollback ----------
+// The installed app is the stable copy. Each start of a version is recorded; it counts as healthy once the hub
+// reported its projects and the window loaded without crashing. A version that fails that 3 times in a row is
+// replaced by the newest release that was healthy before (its installer is kept in the releases folder).
+const RELEASES = () => process.env.AGENT_HUB_RELEASES || path.join(app.getPath('userData'), 'releases');
+const BOOT_FILE = () => path.join(app.getPath('userData'), 'boot.json');
+let bootRec = null; const health = { hub: false, window: false };
+function readBoot() { try { return JSON.parse(fs.readFileSync(BOOT_FILE(), 'utf8')); } catch { return null; } }
+function writeBoot(b) { try { fs.mkdirSync(path.dirname(BOOT_FILE()), { recursive: true }); fs.writeFileSync(BOOT_FILE(), JSON.stringify(b)); } catch {} }
+function healthy(part) {
+  health[part] = true;
+  if (!health.hub || !health.window || !bootRec || bootRec.ok) return;
+  setTimeout(() => { // still running fine 15 seconds later: this version is good
+    if (!win || quitting) return;
+    bootRec.ok = true; writeBoot(bootRec);
+    try { const d = path.join(RELEASES(), app.getVersion()); if (fs.existsSync(d)) fs.writeFileSync(path.join(d, 'good'), String(Date.now())); } catch {}
+  }, 15000);
+}
+// Returns true when the app is being replaced by an older good version (the caller then stops starting).
+function checkBoot() {
+  if (process.env.AGENT_HUB_SMOKE) return false; // health checks of new builds don't count as real starts
+  const d = bootDecision(readBoot(), app.getVersion(), listReleases(RELEASES()));
+  bootRec = d.boot; writeBoot(bootRec);
+  if (d.action !== 'rollback') return false;
+  console.error(`Version ${app.getVersion()} failed to start properly ${d.boot.attempts - 1} times: rolling back to ${d.to.version}.`);
+  runInstaller(d.to.installer); return true;
+}
+function runInstaller(file) {
+  // Silent install, then the installer starts the app again. The current app quits so its files can be replaced.
+  spawn(file, ['/S', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  quitting = true; stopHub(); app.exit(0);
+}
+function installRelease(version, why) {
+  const r = listReleases(RELEASES()).find(x => x.version === String(version));
+  if (!r) return toWindow({ type: 'toast', msg: 'That release is no longer available.', error: true });
+  if (!app.isPackaged) return toWindow({ type: 'toast', msg: `Version ${r.version} is built and kept (${r.installer}). Installing only works from the installed app — run that installer to update.` });
+  appendCrashLog({ kind: why, from: app.getVersion(), to: r.version });
+  runInstaller(r.installer);
+}
+// ---------- crash reports: kept on disk, and handed to the hub (which tells the PM of Agent Hub's own project) ----------
+const CRASH_FILE = () => path.join(app.getPath('userData'), 'crashes.jsonl');
+function appendCrashLog(e) { try { fs.appendFileSync(CRASH_FILE(), JSON.stringify({ t: Date.now(), version: app.getVersion(), ...e }) + '\n'); } catch {} }
+function reportCrash(where, text) {
+  appendCrashLog({ kind: 'crash', where, text: String(text).slice(0, 2000) });
+  setTimeout(() => { try { hub?.connected && hub.send({ type: 'hub_crash', where, text: String(text).slice(0, 2000), version: app.getVersion() }); } catch {} }, 4000); // after a restarted hub is up
+}
+
 // Refuse to work at all if someone tries to add a window or webview that isn't ours.
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', e => e.preventDefault());
 });
 
 async function start() {
+  if (checkBoot()) return;
   hardenSessions();
   startHub();
   win = new BrowserWindow({ width: 1400, height: 900, title: 'Agent Hub', icon: ICON, autoHideMenuBar: true,
     webPreferences: { preload: path.join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false } });
   lockNavigation(win, url => url === APP_URL || url.startsWith(APP_URL + '#'));
   win.on('closed', () => { win = null; });
+  win.webContents.on('did-finish-load', () => healthy('window'));
+  win.webContents.on('render-process-gone', (_e, d) => reportCrash('window', `The window crashed (${d.reason}, exit code ${d.exitCode}).`));
+  win.webContents.on('console-message', (...a) => { const d = a[0]?.message !== undefined ? a[0] : { level: a[1], message: a[2], sourceId: a[4] }; if ((d.level === 'error' || d.level === 3) && /Uncaught|TypeError|ReferenceError|SyntaxError/.test(d.message)) reportCrash('window', `${d.message}${d.sourceId ? ' (' + String(d.sourceId).split('/').pop() + ')' : ''}`); });
   if (process.env.AGENT_HUB_SMOKE) smokeTest();
   win.loadURL(APP_URL);
 }

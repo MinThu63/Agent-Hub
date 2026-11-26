@@ -43,7 +43,11 @@ async function start() {
   if (!(await waitFor(port))) { console.error('Hub did not start. Is Node installed and on PATH?'); app.quit(); return; }
   win = new BrowserWindow({ width: 1400, height: 900, title: 'Agent Hub', icon: path.join(HERE, 'build', 'icon.png'), autoHideMenuBar: true });
   win.loadURL(`http://127.0.0.1:${port}`);
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    // A branch preview (a local page this app serves) opens in its own app window; everything else opens in the normal browser.
+    try { const u = new URL(url); if (u.hostname === '127.0.0.1' && u.port !== String(port)) return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 780, title: 'Preview', autoHideMenuBar: true, icon: path.join(HERE, 'build', 'icon.png') } }; } catch {}
+    shell.openExternal(url); return { action: 'deny' };
+  });
   win.on('closed', () => { win = null; });
 }
 

@@ -60,7 +60,24 @@
   the deliverable and warnings; "Unblocked" badge and PM notice; stricter PM prompt (audience first, prototype first,
   fewer bigger tasks, shared interface in every prompt).
 
+- Reliability, PM and housekeeping round: rate-limit and
+  network errors retry on their own (3 tries, growing delay) and stopped agents say why (Retry button); interrupted workers resume
+  after an app restart; Settings dialog (auto-resume, auto-merge, cleanup); opt-in auto-merge of small, reviewer-approved,
+  conflict-free branches; PM is told to propose a revised plan when something fails or is blocked; PM template chips (bug fix, feature,
+  refactor, code review); one-click cleanup of merged branches/worktrees; Search (Ctrl+K) across commits and every chat.
+
+- Usage tab: what each agent used, with no dollar figures — tokens (and how many were reused from cache), time worked, turns and actions per agent,
+  shown as share-of-tokens and share-of-time bars, a split by agent type, a tokens-over-time line and a details table. Light and dark.
+
+- Check-it-yourself round: per-project test command that gates merging (Run tests on the Changes tab, result and output shown);
+  Preview (serves a worktree on a private local port and opens it), Open folder and Open in VS Code; Undo for merged work
+  (a revert commit, nothing rewritten); desktop notifications when agents need you, finish or fail; token budget per project
+  (stops all agents once, refuses new work until raised); "Always allow this command" for exact one-line commands (managed in
+  Settings); setup check (Git, Node, Claude, sign-in, Gemini and DeepSeek keys); PM now picks cheaper agents for simple work and
+  proposes a fix when something fails; automated tests (`npm test`) for the pure helpers in lib.mjs.
+
 ## Next (not built yet)
+- Auto-update (needs a place to host releases)
 - Nothing planned. Ideas below, or whatever real use shows is awkward.
 
 ## PM agent — design notes

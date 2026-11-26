@@ -158,6 +158,32 @@ function removeProject(id) {
   broadcastProjects();
 }
 
+// ---------- setup check: is everything the app needs installed and signed in? ----------
+async function probe(cmd, args, ms = 9000) {
+  if (process.platform === 'win32' && /\s/.test(cmd) && !cmd.startsWith('"')) cmd = `"${cmd}"`; // shell mode splits on spaces
+  try { const { stdout, stderr } = await run(cmd, args, { timeout: ms, windowsHide: true, shell: process.platform === 'win32' }); return { ok: true, out: String(stdout || stderr).trim() }; }
+  catch (e) { return { ok: false, out: String(e.stdout || e.stderr || e.message || '').trim().slice(0, 200), missing: e.code === 'ENOENT' || /not recognized|not found/i.test(String(e.stderr || e.message)) }; }
+}
+async function setupCheck() {
+  const items = [];
+  const add = (id, label, ok, detail, fix) => items.push({ id, label, ok, detail, fix: ok ? '' : fix });
+  const g = await probe('git', ['--version']); add('git', 'Git', g.ok, g.ok ? g.out : 'Not found', 'Install Git from git-scm.com, then restart Agent Hub.');
+  const n = await probe(process.execPath, ['--version']); add('node', 'Node.js', n.ok, n.ok ? n.out : 'Not found', 'Install Node.js from nodejs.org (LTS).');
+  const cl = process.env.CLAUDE_BIN || 'claude';
+  const c = await probe(`"${cl}"`, ['--version']);
+  add('claude', 'Claude Code', c.ok, c.ok ? c.out : 'Not installed', 'Install Claude Code (npm i -g @anthropic-ai/claude-code).');
+  if (c.ok) {
+    const s = await probe(`"${cl}"`, ['auth', 'status'], 12000);
+    const signed = s.ok && !/not logged in|logged out|no account/i.test(s.out) && !/"loggedIn"\s*:\s*false/i.test(s.out);
+    add('claude-login', 'Claude sign-in', signed, signed ? 'Signed in' : 'Not signed in', 'Open a terminal and run: claude auth login');
+  }
+  const gm = await probe('gemini', ['--version']); const gk = !!process.env.GEMINI_API_KEY;
+  add('gemini', 'Gemini (optional)', gm.ok && gk, gm.ok ? (gk ? 'Ready' : 'CLI found, but GEMINI_API_KEY is not set') : 'Gemini CLI not installed', 'Install the Gemini CLI and set the GEMINI_API_KEY environment variable. Skip this if you don\'t use Gemini.');
+  const dk = !!process.env.DEEPSEEK_API_KEY;
+  add('deepseek', 'DeepSeek (optional)', dk, dk ? 'Key found' : 'DEEPSEEK_API_KEY is not set', 'Set the DEEPSEEK_API_KEY environment variable. Skip this if you don\'t use DeepSeek.');
+  return items;
+}
+
 // ---------- http + websocket for the page ----------
 const server = http.createServer((req, res) => {
   if (req.url === '/' || req.url === '/index.html') {
@@ -180,6 +206,7 @@ wss.on('connection', ws => {
         try { const pr = await addProject(m.path, m.name, m.setup === true); sendTo(ws, { type: 'hub_added', id: pr.id }); }
         catch (e) { sendTo(ws, { type: 'hub_error', msg: e.message, setup: e.setup }); }
       } else if (m.type === 'hub_remove') removeProject(m.id);
+      else if (m.type === 'hub_check') sendTo(ws, { type: 'hub_check', items: await setupCheck() });
       else { // everything else belongs to one project's server
         const pr = projects.get(m.project);
         if (!pr?.ws || pr.ws.readyState !== 1) return sendTo(ws, { type: 'toast', msg: `${pr?.name || 'That project'} isn't running right now`, error: true });

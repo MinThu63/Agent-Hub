@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { exec as execCb } from 'node:child_process';
+import { isReadOnlyCommand, isSafeCommand, cmdAllowed, normCmd, canRemember, safeJoin, MIME, overBudget } from './lib.mjs';
 
 const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +28,43 @@ const git = async (args, cwd = REPO) => {
 let MAIN = 'main';
 const agents = new Map(); // branch -> agent
 const pending = new Map(); // requestId -> resolve fn
+const testRes = new Map(); // branch -> { status: running|pass|fail, out, tip, at, code } result of the project's test command
+const previews = new Map(); // branch -> { server, port } static preview of a worktree
+
+// ---------- project settings, usage, errors ----------
+const SET_FILE = () => PM_FILE.replace(/pm-([0-9a-f]+)\.json$/, 'settings-$1.json');
+const settings = { autoResume: true, autoMerge: false, autoFix: true, autopilot: true, testCmd: '', budget: 0, allow: [] };
+function loadSettings() { try { const d = JSON.parse(fs.readFileSync(SET_FILE(), 'utf8')); settings.autoResume = d.autoResume !== false; settings.autoMerge = !!d.autoMerge; settings.autoFix = d.autoFix !== false; settings.autopilot = d.autopilot !== false;
+  settings.testCmd = typeof d.testCmd === 'string' ? d.testCmd.slice(0, 300) : ''; settings.budget = Math.max(0, Number(d.budget) || 0); settings.allow = Array.isArray(d.allow) ? d.allow.filter(x => typeof x === 'string').slice(0, 100) : []; if (Array.isArray(d.tokHist)) tokHist = d.tokHist.filter(x => x && x.t && x.v >= 0); } catch {} }
+function saveSettings() { try { fs.mkdirSync(path.dirname(SET_FILE()), { recursive: true }); fs.writeFileSync(SET_FILE(), JSON.stringify({ ...settings, tokHist: tokHist.slice(-300) })); } catch {} }
+let tokHist = []; // [{t, v}] total tokens after each finished turn, for the Usage chart
+function tokByHarness() { const o = { claude: 0, deepseek: 0, gemini: 0 }; for (const a of [...agents.values(), ...(pm ? [pm] : [])]) o[harnessOf(a)] = (o[harnessOf(a)] || 0) + tokOf(a); for (const [h, g] of Object.entries(gone)) o[h] = (o[h] || 0) + g.tok; return o; }
+function noteTok() { const o = tokByHarness(), v = o.claude + o.deepseek + o.gemini, last = tokHist[tokHist.length - 1]; if (last && last.v === v) return; tokHist.push({ t: Date.now(), v, ...o }); if (tokHist.length > 400) tokHist.splice(0, 100); saveSettings(); }
+let gone = {}; // usage of workers already removed, per harness, so cleaning up doesn't shrink the totals
+const harnessOf = a => (a.pm || a.h === 'pm') ? 'claude' : a.h; // the PM runs on the Claude engine
+function addGone(a) { const g = gone[harnessOf(a)] ||= { tok: 0, busy: 0, turns: 0, calls: 0, agents: 0 }; g.tok += tokOf(a); g.busy += a.busy || 0; g.turns += a.turns || 0; g.calls += a.calls || 0; g.agents++; }
+const goneTokens = () => Object.values(gone).reduce((n, g) => n + g.tok, 0);
+const tokOf = a => (a.tok?.i || 0) + (a.tok?.o || 0);
+const totalTokens = () => [...agents.values()].reduce((n, a) => n + tokOf(a), 0) + tokOf(pm || {}) + goneTokens();
+// Sort an error message into a kind, so the UI can say what happened and whether a retry makes sense.
+function classifyError(msg) {
+  const t = String(msg || '');
+  if (/rate.?limit|429|overloaded|529|too many requests|quota/i.test(t)) return 'rate';
+  if (/401|unauthori[sz]ed|invalid api key|authentication|not logged in|\/login/i.test(t)) return 'auth';
+  if (/timeout|timed out|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|network|fetch failed|50[0234]\b/i.test(t)) return 'network';
+  return 'other';
+}
+// Branches already merged through this app that still have a branch or worktree lying around.
+async function staleBranches(merged, branches) {
+  const out = [];
+  for (const m of merged) {
+    if (m.branch === MAIN || !branches.includes(m.branch) || out.includes(m.branch)) continue;
+    const a = agents.get(m.branch);
+    if (a && (a.status === 'running' || a.status === 'waiting')) continue;
+    try { await git(['merge-base', '--is-ancestor', m.branch, MAIN]); out.push(m.branch); } catch {}
+  }
+  return out;
+}
 
 // ---------- git state ----------
 async function readState() {
@@ -59,41 +98,35 @@ async function readState() {
     const a = agents.get(b);
     let dirty = 0;
     if (wt) dirty = (await git(['status', '--porcelain'], wt.path).catch(() => '')).split('\n').filter(Boolean).length;
-    worktrees.push({ br: b, path: wt?.path, dirty, agent: a ? publicAgent(a) : null });
+    const ahead = b === MAIN ? 0 : Number(await git(['rev-list', '--count', `${MAIN}..${b}`]).catch(() => '0')) || 0;
+    worktrees.push({ br: b, path: wt?.path, dirty, ahead, agent: a ? publicAgent(a) : null });
   }
   // PM proposals about a branch that is gone or already merged can no longer be acted on: close them so they don't keep asking for approval
   const liveBr = new Set(worktrees.map(w => w.br));
   for (const e of pm?.log || []) for (const b of e.blocks || []) if (b.type === 'actions') for (const it of b.items)
     if (it.status === 'proposed' && it.branch && !liveBr.has(it.branch)) { it.status = 'skipped'; it.note = 'That branch is already merged or removed.'; }
-  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: await mergedList() };
+  const mAll = await mergedList(60), stale = await staleBranches(mAll, branches);
+  for (const w of worktrees) w.merged = stale.includes(w.br);
+  const use = a => ({ name: a.pm ? 'PM' : a.branch, h: a.h, tok: tokOf(a), cached: a.tok?.c || 0, turns: a.turns || 0, busy: a.busy || 0, calls: a.calls || 0, status: a.status, since: (a.status === 'running' || a.status === 'waiting') ? a.since || 0 : 0 });
+  const usage = { total: totalTokens(), hist: tokHist.slice(-200), gone, items: [...[...agents.values()].filter(a => !a.pm).map(use), ...(pm ? [use(pm)] : [])] };
+  return { repo: path.basename(REPO), main: MAIN, lanes: order, commits, worktrees, pm: await pmView(), workers: WORKERS(), merged: mAll.slice(0, 15), stale, usage, settings };
 }
 const publicAgent = a => ({ name: a.name, h: a.h, status: a.status, task: a.task, req: a.req || null, error: a.error || null,
   prompt: a.prompt, log: a.log.slice(-300), review: a.review || null, subs: (a.subs || []).slice(-12),
-  since: a.since || 0, touched: touchedFiles(a).length });
+  since: a.since || 0, touched: touchedFiles(a).length, errKind: a.errKind || '', retryAt: a.retryAt || 0, queued: mergeQueue.get(a.branch)?.note || '' });
 // Files an agent has written or edited this session, taken from its activity log (shows progress before anything is committed).
 const touchedFiles = a => [...new Set(a.log.filter(l => l.kind === 'tool' && /^(Edit|Write) /.test(l.text)).map(l => l.text.replace(/^(Edit|Write) /, '')))];
 const fmtAge = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
 
-// Read-only shell commands that never need approval. Strict on purpose: one simple command, no shell
-// operators, no redirects, no substitution, and no git flags that can write files or run programs.
-const READONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'shortlog', 'cat-file', 'ls-tree', 'merge-base', 'name-rev']);
-const READONLY_PLAIN = new Set(['ls', 'dir', 'pwd', 'whoami', 'cat', 'head', 'tail', 'wc']);
-function isReadOnlyCommand(cmd) {
-  if (typeof cmd !== 'string' || cmd.length > 300 || /[;&|<>`$(){}\\\n\r"'*?!]/.test(cmd)) return false;
-  const [bin, ...args] = cmd.trim().split(/\s+/);
-  if (args.some(x => !/^[\w.\/@:^~=,+-]+$/.test(x) || /^(--output|-O|--ext-diff|--textconv|--open-files-in-pager|--exec|-c$|-C$)/.test(x))) return false;
-  if (READONLY_PLAIN.has(bin)) return true;
-  if (bin !== 'git') return false;
-  const sub = args[0] === '--no-pager' ? args[1] : args[0];
-  if (READONLY_GIT.has(sub)) return true;
-  if (sub === 'branch') return args.slice(1).every(x => /^(-a|-r|-v|-vv|--list|--show-current)$/.test(x));
-  return false;
-}
+// (isReadOnlyCommand lives in lib.mjs so it can be tested.)
+// Commands the boss chose to "always allow" in this project (exact command lines).
+const allowed = cmd => cmdAllowed(cmd, settings.allow);
 // kinds: user | text | tool | ask | note
 let LOGSEQ = 0;
 const addLog = (a, text, kind = 'note') => {
   const last = a.log[a.log.length - 1];
   if (kind !== 'user' && kind !== 'ask' && last?.text === text && last.kind === kind) return last;
+  if (kind === 'tool') a.calls = (a.calls || 0) + 1;
   const e = { id: ++LOGSEQ, t: Date.now(), kind, text: String(text).slice(0, 4000) }; a.log.push(e); return e;
 };
 // Inbox lets a running agent receive follow-up messages from the user.
@@ -103,9 +136,11 @@ const mkInbox = a => {
   a.push = t => { if (a.wake) { const w = a.wake; a.wake = null; w(t); } else a.inbox.push(t); };
   a.close = () => { a.closed = true; if (a.wake) { const w = a.wake; a.wake = null; w(null); } };
 };
+// Add the time since this agent began its current turn to its total working time.
+function addBusy(a) { if (a.since) { a.busy = (a.busy || 0) + Math.max(0, Date.now() - a.since); a.since = 0; } }
 async function finishTurn(a) {
   // SAFETY: the PM works in the main folder and is read-only — it must never auto-commit anything.
-  if (a.pm) { a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Ready'; broadcast(); return; }
+  if (a.pm) { a.turns = (a.turns || 0) + 1; addBusy(a); if (a.inbox.length) a.since = Date.now(); a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Ready'; broadcast(); return; }
   for (const s of a.subs || []) if (s.status === 'running') { s.status = 'done'; s.endedAt ||= Date.now(); } // helpers can't outlive the turn
   try { // commit leftover work so it shows on the graph
     if ((await git(['status', '--porcelain'], a.dir)).length) {
@@ -114,9 +149,13 @@ async function finishTurn(a) {
       await git(['-c', `user.name=${who} Agent`, '-c', 'user.email=agent@local', 'commit', '-m', `agent: ${(a.lastPrompt || a.prompt).slice(0, 60)}`], a.dir);
     }
   } catch (e) { addLog(a, 'Auto-commit failed: ' + e.message, 'note'); }
-  a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; if (a.inbox.length) a.since = Date.now(); broadcast();
+  a.turns = (a.turns || 0) + 1; addBusy(a);
+  a.retries = 0; a.status = a.inbox.length ? 'running' : 'done'; a.task = a.inbox.length ? 'Thinking…' : 'Finished'; if (a.inbox.length) a.since = Date.now(); broadcast();
+  if (settings.autoFix && settings.testCmd && a.status === 'done' && testRes.get(a.branch)?.status === 'fail') setTimeout(() => runTests(a.branch).catch(() => {}), 800); // re-check a fix
   const lastText = [...a.log].reverse().find(l => l.kind === 'text')?.text || '';
-  pmEvent(a, 'finished its work', lastText.replace(/\s+/g, ' ').slice(0, 220));
+  let empty = false; try { empty = !Number(await git(['rev-list', '--count', `${MAIN}..${a.branch}`])) && !(await git(['status', '--porcelain'], a.dir)).length; } catch {}
+  if (settings.autopilot && !empty && !a.pm) queueMerge(a.branch, 'finished — checking before merging');
+  pmEvent(a, empty ? 'finished but made NO changes (no commits, nothing to merge)' : 'finished its work', lastText.replace(/\s+/g, ' ').slice(0, 220));
 }
 
 const lines = s => s.split('\n').filter(Boolean);
@@ -152,13 +191,22 @@ async function branchInfo(branch) {
   let reason = '';
   const conflicts = !isMain && ahead ? await conflictFiles(branch) : [];
   const openIssues = a?.review?.status === 'done' ? a.review.comments.filter(c => c.status === 'open' && c.sev === 'issue').length : 0;
+  // Test gate: when the project has a test command, the current tip of the branch must have passed it.
+  let tests = null, testReason = '';
+  if (settings.testCmd && !isMain && ahead) {
+    const tip = await git(['rev-parse', branch]).catch(() => '');
+    const t = testRes.get(branch), mainSha = await git(['rev-parse', MAIN]).catch(() => '');
+    tests = t && t.tip === tip && t.main === mainSha ? t : null; // a result only counts for this exact branch + main combination
+    testReason = !tests ? `Run the tests first (${settings.testCmd})` : tests.status === 'running' ? 'Tests are still running' : tests.status === 'fail' ? 'Tests failed — see the Changes tab, then ask the agent to fix it' : '';
+  }
   if (working) reason = `${a.name} is still working`;
   else if (a?.review?.status === 'running') reason = `${a.review.reviewer} is still reviewing`;
   else if (uncommitted) reason = `${uncommitted} uncommitted change${uncommitted > 1 ? 's' : ''} in the worktree`;
   else if (openIssues) reason = `${openIssues} review issue${openIssues > 1 ? 's' : ''} still open — send ${openIssues > 1 ? 'them' : 'it'} to the author or dismiss`;
+  else if (testReason) reason = testReason;
   else if (conflicts.length) reason = `Would conflict with ${MAIN} in ${conflicts.slice(0, 3).join(', ')}${conflicts.length > 3 ? '…' : ''} — ask the agent to update from ${MAIN} first`;
-  else if (!ahead) reason = 'No new commits to merge';
-  return { isMain, ahead, behind, agent: a, dir, hasWt, uncommitted, working, conflicts, reason };
+  else if (!ahead) reason = (await mergedList(60)).some(m => m.branch === branch) ? `Already merged into ${MAIN} — nothing left to merge. Remove the leftover branch.` : 'This branch has no commits of its own, so there is nothing to merge. The agent finished without saving any changes — open its chat and ask it to do the work, or remove it.';
+  return { isMain, ahead, behind, agent: a, dir, hasWt, uncommitted, working, conflicts, reason, tests };
 }
 
 // The right-click menu: every action, whether it can run now, why not, and the exact command.
@@ -192,6 +240,16 @@ async function menuFor(branch) {
     : i.uncommitted ? 'Commit your changes first' : !i.behind ? `Already on latest ${MAIN}` : '';
   items.push({ id: 'rebase', label: `Rebase on ${MAIN}`, hint: i.behind ? `${i.behind} behind` : '', cmd: `${wt} rebase ${MAIN}`, enabled: !reason, reason });
 
+  // Preview / open
+  reason = !i.hasWt ? 'No worktree for this branch' : '';
+  items.push({ id: 'preview', label: 'Preview in browser', hint: 'serves the files locally', cmd: `serve "${i.dir}" on 127.0.0.1`, enabled: !reason, reason });
+  items.push({ id: 'open_folder', label: 'Open folder', cmd: `explorer "${i.dir}"`, enabled: !reason, reason });
+  items.push({ id: 'open_editor', label: 'Open in VS Code', cmd: `code "${i.dir}"`, enabled: !reason, reason });
+  if (!i.isMain && settings.testCmd) {
+    reason = !i.hasWt ? 'No worktree for this branch' : i.working ? 'Agent is still working' : i.uncommitted ? 'Commit the changes first' : '';
+    items.push({ id: 'run_tests', label: 'Run tests', hint: settings.testCmd, cmd: `${wt} → ${settings.testCmd}`, enabled: !reason, reason });
+  }
+
   // Remove
   reason = i.isMain ? 'This is the main branch' : i.working ? 'Agent is still working — stop it first' : '';
   const loses = i.ahead > 0 || i.uncommitted > 0;
@@ -215,15 +273,16 @@ async function changesFor(branch) {
   let patch = await git(['diff', '--no-color', base, tip]);
   const truncated = patch.length > 400000; if (truncated) patch = patch.slice(0, 400000);
   const commits = lines(await git(['log', '--format=%h%x1f%s%x1f%ar', `${base}..${branch}`])).map(l => { const [id, msg, when] = l.split('\x1f'); return { id, msg, when }; });
-  const { ahead, behind, uncommitted, reason, conflicts } = await branchInfo(branch);
-  return { branch, tip, ahead, behind, files, patch, truncated, commits, uncommitted, conflicts, gate: { ok: !reason, reason } };
+  const { ahead, behind, uncommitted, reason, conflicts, tests } = await branchInfo(branch);
+  return { branch, tip, ahead, behind, files, patch, truncated, commits, uncommitted, conflicts, gate: { ok: !reason, reason },
+    testCmd: settings.testCmd, tests: tests ? { status: tests.status, out: tests.out, at: tests.at, code: tests.code, withMain: tests.withMain } : null, preview: previews.has(branch) };
 }
 
 // ---------- broadcast ----------
 const wss = new WebSocketServer({ noServer: true });
 let timer;
 const broadcast = () => { clearTimeout(timer); timer = setTimeout(async () => {
-  try { await tickPlans().catch(e => console.error('plans', e.message));
+  try { tickBudget(); tickMergeQueue().catch(e => console.error('queue', e.message)); await tickPlans().catch(e => console.error('plans', e.message)); tickAutoMerge().catch(e => console.error('automerge', e.message));
     const s = JSON.stringify({ type: 'state', state: await readState() });
     for (const c of wss.clients) if (c.readyState === 1) c.send(s);
     savePm(); saveAgents(); } catch (e) { console.error('state', e.message); }
@@ -233,7 +292,7 @@ const notify = (msg, error = false) => { const s = JSON.stringify({ type: 'toast
 
 // ---------- agents ----------
 const toolLabel = (n, i) => ({
-  Bash: `Run: ${i.command}`, Edit: `Edit ${i.file_path}`, Write: `Write ${i.file_path}`,
+  Bash: `Run: ${i.command}`, PowerShell: `Run: ${i.command}`, Edit: `Edit ${i.file_path}`, Write: `Write ${i.file_path}`,
   Read: `Read ${i.file_path}`, MultiEdit: `Edit ${i.file_path}`,
   Glob: `Find ${i.pattern}`, Grep: `Search ${i.pattern}`,
   Agent: `Helper: ${i.description || ''}`, Task: `Helper: ${i.description || ''}`,
@@ -319,7 +378,7 @@ async function runClaude(a) {
         : async (tool, input, opts) => {
           // Starting a helper is harmless; whatever the helper then does still comes through here and asks you as usual.
           if (tool === 'Agent' || tool === 'Task') return { behavior: 'allow', updatedInput: input };
-          if (tool === 'Bash' && isReadOnlyCommand(input?.command)) return { behavior: 'allow', updatedInput: input }; // harmless, don't interrupt
+          if ((tool === 'Bash' || tool === 'PowerShell') && (isSafeCommand(input?.command) || allowed(input?.command))) return { behavior: 'allow', updatedInput: input }; // harmless, don't interrupt
           const via = a.subs?.find(s => s.id === opts?.agentID)?.task || '';
           return (await askUser(a, tool, toolLabel(tool, input), via))
             ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'The user denied this action.' };
@@ -328,6 +387,12 @@ async function runClaude(a) {
   });
   for await (const m of q) {
     if (m.session_id && !a.pm) a.sessionId = m.session_id; // remembered so a stopped worker can be resumed
+    if (m.type === 'assistant' && m.message?.usage && m.message.id) { // tokens this agent (and its helpers) used; a message may repeat, so the latest figure per message wins
+      const u = m.message.usage, now = { i: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0), o: u.output_tokens || 0, c: u.cache_read_input_tokens || 0 };
+      a.msgUse ||= new Map(); a.tok ||= { i: 0, o: 0, c: 0 };
+      const was = a.msgUse.get(m.message.id) || { i: 0, o: 0, c: 0 }; a.msgUse.set(m.message.id, now);
+      a.tok.i += now.i - was.i; a.tok.o += now.o - was.o; a.tok.c += now.c - was.c;
+    }
     if (m.type === 'system' && /^task_/.test(m.subtype || '')) { handleTaskEvent(a, m, calls); continue; }
     if (m.type === 'assistant' && m.parent_tool_use_id) { // a helper's own step: shown on the helper, not as the parent's
       const s = a.subs?.find(x => x.tuid === m.parent_tool_use_id);
@@ -348,7 +413,10 @@ async function runClaude(a) {
       }
       broadcast();
     } else if (m.type === 'result') {
+      noteTok();
+      if (m.is_error && classifyError(m.result) !== 'other' && !a.pm) throw new Error(String(m.result || 'agent error').slice(0, 300)); // handled (and retried) by launch()
       if (m.is_error) addLog(a, 'Error: ' + (m.result || 'agent error'), 'note');
+      a.retries = 0;
       await finishTurn(a);
     }
   }
@@ -356,6 +424,13 @@ async function runClaude(a) {
 
 // Gemini CLI driven over ACP (Agent Client Protocol): JSON-RPC lines on stdio.
 const GEMINI_MODEL = /^[\w.-]+$/.test(process.env.GEMINI_MODEL || '') ? process.env.GEMINI_MODEL : 'gemini-3.1-flash-lite';
+// Gemini may report token usage with the answer to a prompt (field names vary by version); count it when present.
+function geminiTokens(a, res) {
+  const u = res?.usage || res?._meta?.usage || res?._meta?.quota?.token_count || res?._meta?.quota || null; if (!u || typeof u !== 'object') return;
+  const n = (...k) => k.map(x => Number(u[x])).find(x => x > 0) || 0;
+  const i = n('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens', 'input_token_count', 'promptTokenCount'), o = n('outputTokens', 'output_tokens', 'candidatesTokens', 'completion_tokens', 'output_token_count', 'candidatesTokenCount');
+  if (!i && !o) return; a.tok ||= { i: 0, o: 0, c: 0 }; a.tok.i += i; a.tok.o += o; noteTok();
+}
 async function runGemini(a) {
   const dir = a.dir;
   const p = spawn(`gemini --acp --skip-trust -m ${GEMINI_MODEL}`, { cwd: dir, shell: true, env: process.env, windowsHide: true });
@@ -380,7 +455,7 @@ async function runGemini(a) {
     }
     if (m.method === 'session/request_permission') {
       const opts = m.params.options || [], tc = m.params.toolCall || {};
-      const harmless = ['read', 'search'].includes(tc.kind) || (tc.kind === 'execute' && isReadOnlyCommand(tc.rawInput?.command || tc.title));
+      const harmless = ['read', 'search'].includes(tc.kind) || (tc.kind === 'execute' && (isSafeCommand(tc.rawInput?.command || tc.title) || allowed(tc.rawInput?.command)));
       const ok = harmless || await askUser(a, tc.kind || 'tool', tc.title || 'Gemini action');
       const pick = ok ? opts.find(o => o.kind === 'allow_once') : opts.find(o => o.kind === 'reject_once');
       return out({ id: m.id, result: { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } } });
@@ -402,7 +477,8 @@ async function runGemini(a) {
       const t = await Promise.race([a.next(), exited]);
       if (t === null) break;
       text = ''; // drop internal chunks (e.g. mode-change notice) emitted before the real answer
-      await Promise.race([call('session/prompt', { sessionId: ns.sessionId, prompt: [{ type: 'text', text: t }] }), exited]);
+      const res = await Promise.race([call('session/prompt', { sessionId: ns.sessionId, prompt: [{ type: 'text', text: t }] }), exited]);
+      geminiTokens(a, res);
       if (text.trim()) addLog(a, text.trim(), 'text');
       await finishTurn(a);
     }
@@ -411,6 +487,7 @@ async function runGemini(a) {
 
 async function startAgent(branch, prompt, harness = 'claude', from) {
   if (agents.has(branch)) throw new Error(`Agent already exists on ${branch}`);
+  checkBudget();
   if (from && !/^[0-9a-f]{7,40}$/i.test(from)) throw new Error('Invalid starting commit');
   if (!['claude', 'gemini', 'deepseek'].includes(harness)) throw new Error('Unknown agent type');
   if (harness === 'deepseek' && !process.env.DEEPSEEK_API_KEY) throw new Error('DEEPSEEK_API_KEY is not set for the server');
@@ -427,8 +504,18 @@ async function startAgent(branch, prompt, harness = 'claude', from) {
 function launch(a) {
   (async () => {
     try { await (a.h === 'gemini' ? runGemini(a) : runClaude(a)); } // claude + deepseek share the Claude engine
-    catch (e) { a.status = 'idle'; a.error = a.ctl.signal.aborted ? 'Stopped' : e.message; a.task = a.error; a.req = null; addLog(a, a.error, 'note');
-      if (a.error !== 'Stopped') pmEvent(a, 'stopped with an error', a.error.slice(0, 200)); }
+    catch (e) {
+      const stopped = a.ctl.signal.aborted; addBusy(a);
+      a.status = 'idle'; a.error = stopped ? 'Stopped' : e.message; a.task = a.error; a.req = null;
+      a.errKind = stopped ? '' : classifyError(e.message);
+      addLog(a, a.error, 'note');
+      if (!stopped && ['rate', 'network'].includes(a.errKind) && (a.retries || 0) < 3 && !a.pm) { // temporary trouble: try again on its own
+        const n = a.retries = (a.retries || 0) + 1, wait = 20000 * 2 ** (n - 1);
+        a.retryAt = Date.now() + wait; addLog(a, `Temporary problem (${a.errKind === 'rate' ? 'rate limit' : 'network'}). Retrying automatically in ${Math.round(wait / 1000)}s (attempt ${n} of 3).`, 'note');
+        clearTimeout(a.retryTimer);
+        a.retryTimer = setTimeout(() => { if (agents.get(a.branch) === a && a.status === 'idle') try { resumeAgent(a.branch, 'Retrying after a temporary error.'); } catch (x) { addLog(a, x.message, 'note'); broadcast(); } }, wait);
+      } else if (a.error !== 'Stopped') pmEvent(a, 'stopped with an error', a.error.slice(0, 200) + (a.errKind === 'auth' ? ' (sign-in problem)' : ''));
+    }
     broadcast();
   })();
 }
@@ -439,7 +526,9 @@ function resumeAgent(branch, raw) {
   const a = agents.get(branch);
   if (!a) throw new Error('No agent on this branch');
   if (a.status !== 'idle') throw new Error(`${a.name} is not stopped`);
+  checkBudget();
   if (!fs.existsSync(a.dir)) throw new Error('Its worktree is gone — start a new agent on a new branch');
+  clearTimeout(a.retryTimer); a.retryAt = 0; a.errKind = '';
   const extra = (raw || '').trim();
   a.resumeId = a.h !== 'gemini' ? a.sessionId || '' : '';
   a.ctl = new AbortController(); a.error = null; a.req = null; a.since = Date.now();
@@ -458,6 +547,7 @@ function sendToAgent(branch, raw) {
   if (!a) throw new Error('No agent on this branch');
   if (!text) return;
   if (a.status === 'idle') throw new Error(`${a.name} has stopped — resume it first`);
+  checkBudget();
   if (a.req) pending.get(a.req.id)?.(false); // replying instead of approving = deny, then redirect
   a.lastPrompt = text; addLog(a, text, 'user');
   if (a.status !== 'running') a.since = Date.now();
@@ -581,6 +671,10 @@ async function startReview(branch, reviewer) {
     } catch (e) { rv.status = 'error'; rv.error = ctl.signal.aborted ? 'The review took too long and was stopped.' : String(e.message).slice(0, 200); }
     finally {
       clearTimeout(timeout); broadcast();
+      if (rv.status === 'done' && settings.autoFix && a.status === 'done' && (a.autoFixes || 0) < 2) {
+        const open = rv.comments.filter(c => c.status === 'open' && c.sev === 'issue');
+        if (open.length) { try { a.autoFixes = (a.autoFixes || 0) + 1; reviewComments(a.branch, 'send', open.map(c => c.id)); addLog(a, `The review found ${open.length} issue(s) — sent to the agent automatically.`, 'note'); notify(`🔧 ${a.branch}: sent ${open.length} review issue(s) to the agent to fix`); } catch {} }
+      }
       if (rv.status === 'done') pmEvent(a, `was reviewed by ${rv.reviewer}`, `${rv.verdict === 'approve' ? 'approved' : 'changes suggested'}; ${rv.comments.filter(c => c.sev === 'issue').length} issue(s) of ${rv.comments.length} comment(s). ${rv.summary.slice(0, 160)}`);
       else pmEvent(a, `review by ${rv.reviewer} failed`, rv.error);
     }
@@ -608,7 +702,7 @@ const pmPrompt = () => `You are the Project Manager (PM) of the git repository i
 
 How you work:
 1. When the boss gives a goal, look at the repo briefly (Read/Glob/Grep, only what you need). Ask at most one or two short questions, but DO ask before planning when the result depends on facts only the boss has: who the audience is (for a deck, pitch or document: the funder, customer or reader) and the real numbers or names to use. Never plan around [TBC] placeholders when a question would fix it. Otherwise propose a plan. For visual work (a deck, a page, a design), plan a one-task prototype first (for example a single slide or screen) so the boss can approve the look before the rest is built.
-2. Prefer FEWER, BIGGER tasks: use one worker for simple work, and split only when parts are truly independent (at most 6 tasks). Tasks must touch DIFFERENT files so parallel workers never conflict. If tasks share code (for example helper functions or a theme), do not make the others wait for one worker: write the shared interface (names, signatures, colours, file paths) into EVERY task's prompt so all of them can start at once. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly and prefer claude for tricky or architectural work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Claude and DeepSeek workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
+2. Prefer FEWER, BIGGER tasks: use one worker for simple work, and split only when parts are truly independent (at most 6 tasks). Tasks must touch DIFFERENT files so parallel workers never conflict. If tasks share code (for example helper functions or a theme), do not make the others wait for one worker: write the shared interface (names, signatures, colours, file paths) into EVERY task's prompt so all of them can start at once. Use "after" only for real dependencies. Any worker can do any task; spread work sensibly. Think about cost: give simple, well-defined work (a stylesheet, a README, boilerplate, a small isolated file) to the cheaper workers (gemini or deepseek, when available) and keep claude for tricky, architectural or cross-file work. Write each task's "prompt" as complete, self-contained instructions for the worker: what to build, which files it may create or modify, and that it must not touch any other file. Claude and DeepSeek workers can also use their own helper agents (subagents) for exploring the code or running checks inside a task; mention that in the prompt only when the task is big enough to benefit.
 3. Emit the plan as ONE fenced block with language "plan", preceded by 2-3 plain sentences for the boss:
 \`\`\`plan
 {"summary":"...","output":"what the finished result is and where the boss will find it, e.g. slides/deck.pptx in the main folder after the merge","tasks":[{"id":"t1","branch":"feat/short-name","agent":"claude","title":"...","prompt":"...","files":["a.js"],"after":[]}]}
@@ -623,6 +717,7 @@ The boss approves it in the UI. Never say work has started until the status show
 Only propose merging a branch whose status is finished. The boss approves in the UI. Merge dependencies first.
 A "review" action asks a different worker (pick a different one than the author, in "agent") to read a finished branch and leave comments; the status block shows each branch's review ("review: none / running / approved / N issue(s) open"). For anything non-trivial, propose a review before proposing the merge, and do not propose merging a branch that has open review issues until they are sent back to the author or dismissed.
 When the status shows "WOULD CONFLICT" or "File overlaps", warn the boss in plain words before any merge: say which branches and files, recommend a merge order (merge the cleaner one first), and propose a "tell" action asking the other agent to update from ${MAIN}: it should run "git merge ${MAIN}" in its worktree, resolve the conflicts keeping both sides' intent, commit, and report. Never propose merging a branch that would conflict.
+When something goes wrong (a worker stopped with an error, a review found issues, a branch would conflict, or a merge is blocked because the tests failed), do not just report it: say in one sentence what you recommend and put the fix in the same message as an "actions" block, usually "resume" or "tell" with exact instructions for the right worker, or a small new plan for a fix task if a fresh branch is cleaner. Failing tests and review issues are sent back to the author automatically (up to two tries), so do not ask the boss to do that; step in only when the status shows the problem is still there, and then recommend the next step (often merging a dependency first, or a "tell" with exact instructions). Merge already runs the tests first when they have not been run, so a branch that is otherwise ready is fine to propose.
 6. Keep replies short and plain, no jargon. You are the boss's only point of contact: summarise, recommend, and ask for decisions.`;
 
 let pm = null;
@@ -659,13 +754,14 @@ let agSavedJson = '', agentsRestored = false;
 function saveAgents() {
   if (!agentsRestored) return;
   try {
-    const list = [...agents.values()].filter(a => !a.pm).map(a => ({ branch: a.branch, dir: a.dir, h: a.h, prompt: a.prompt, sessionId: a.sessionId || '', review: a.review || null, log: a.log.slice(-300) }));
-    const json = JSON.stringify({ v: 1, list });
+    const list = [...agents.values()].filter(a => !a.pm).map(a => ({ branch: a.branch, dir: a.dir, h: a.h, prompt: a.prompt, sessionId: a.sessionId || '', review: a.review || null, tok: a.tok || null, turns: a.turns || 0, busy: a.busy || 0, calls: a.calls || 0, was: a.status, log: a.log.slice(-300) }));
+    const json = JSON.stringify({ v: 1, gone, list });
     if (json === agSavedJson) return;
     fs.mkdirSync(path.dirname(AG_FILE), { recursive: true }); fs.writeFileSync(AG_FILE, json); agSavedJson = json;
   } catch {}
 }
 async function restoreAgents() {
+  const interrupted = [];
   try {
     let saved = [];
     try { saved = JSON.parse(fs.readFileSync(AG_FILE, 'utf8')).list || []; } catch {}
@@ -678,14 +774,18 @@ async function restoreAgents() {
       const s = saved.find(x => x.branch === w.br);
       const a = { name: `${w.br}-agent`, status: 'idle', task: 'Stopped', error: 'Stopped', dir: w.dir, branch: w.br, h: s?.h || 'claude',
         prompt: s?.prompt || 'Work restored after a restart (the original task was not saved)',
-        sessionId: s?.sessionId || '', review: s?.review || null, log: Array.isArray(s?.log) ? s.log : [], ctl: new AbortController() };
+        sessionId: s?.sessionId || '', tok: s?.tok || null, turns: s?.turns || 0, busy: s?.busy || 0, calls: s?.calls || 0, review: s?.review || null, log: Array.isArray(s?.log) ? s.log : [], ctl: new AbortController() };
       if (a.review?.status === 'running') { a.review.status = 'error'; a.review.error = 'The app was restarted during this review. Ask again.'; }
       LOGSEQ = Math.max(LOGSEQ, ...a.log.map(e => e.id || 0));
       addLog(a, 'The app was restarted, so this worker stopped. Its branch and files are kept: review, merge or resume it.', 'note');
       agents.set(w.br, a);
+      if (settings.autoResume && s && ['running', 'waiting'].includes(s.was)) interrupted.push(a);
     }
+    try { gone = JSON.parse(fs.readFileSync(AG_FILE, 'utf8')).gone || {}; } catch {}
   } catch (e) { console.error('restore agents', e.message); }
   agentsRestored = true; broadcast();
+  // Workers that were in the middle of something when the app closed pick up again (staggered, so they don't all start at once).
+  interrupted.forEach((a, i) => setTimeout(() => { try { if (a.status === 'idle') { addLog(a, 'Interrupted by a restart — resuming automatically.', 'note'); resumeAgent(a.branch, 'The app was restarted while you were working. Continue where you left off.'); } } catch (e) { addLog(a, e.message, 'note'); broadcast(); } }, 2500 + i * 4000));
 }
 // A short summary of the earlier conversation, given to a fresh PM engine with the boss's next message.
 function buildBriefing(log) {
@@ -707,7 +807,7 @@ function buildBriefing(log) {
 function ensurePm() {
   if (pm && pm.started && pm.status !== 'idle') return pm;
   const old = pm;
-  pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: old?.log || [], ctl: new AbortController(), started: true,
+  pm = { name: 'PM', h: 'pm', pm: true, status: 'done', task: 'Ready', dir: REPO, branch: '@pm', prompt: '', log: old?.log || [], tok: old?.tok, ctl: new AbortController(), started: true,
     briefing: old?.log?.length ? buildBriefing(old.log) : '' };
   mkInbox(pm);
   if (old?.started) addLog(pm, 'PM restarted — it has a summary of the earlier conversation.', 'note');
@@ -748,13 +848,16 @@ async function statusText() {
   }
   const merged = await mergedList();
   const mergedTxt = merged.length ? `\nAlready merged into ${MAIN} (confirmed from git, newest first):\n` + merged.map(m => `- ${m.branch} (${m.hash}, ${m.at.slice(0, 16).replace('T', ' ')})`).join('\n') : '';
-  return (out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)') + mergedTxt;
+  const ap = settings.autopilot ? `AUTOPILOT IS ON: finished branches are checked for open review issues, tested together with ${MAIN}, fixed by their authors when something fails, and merged automatically (dependencies first). So do NOT propose merge actions and do not ask the boss to merge. Keep the boss informed in one or two plain sentences, and step in only when the status says autopilot stopped on a branch.\n` : '';
+  const queued = [...mergeQueue].map(([b, q]) => `- ${b}: ${q.note}`);
+  return ap + (queued.length ? `Waiting to be merged by autopilot:\n${queued.join('\n')}\n` : '') + (out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)') + mergedTxt;
 }
 
 async function sendToPm(raw) {
   const text = (raw || '').trim(); if (!text) return;
+  checkBudget();
   const p = ensurePm();
-  addLog(p, text, 'user'); p.status = 'running'; p.task = 'Thinking…';
+  addLog(p, text, 'user'); p.status = 'running'; p.task = 'Thinking…'; p.since ||= Date.now();
   const pre = p.briefing ? p.briefing + '\n\n' : ''; p.briefing = '';
   p.push(`${pre}${text}\n\n<status>\n${await statusText()}\n</status>`); broadcast();
 }
@@ -769,9 +872,9 @@ function pmEvent(a, what, extra = '') {
 async function flushEvents() {
   const evs = evBuf.splice(0); if (!evs.length || !pm || !pm.started || pm.status === 'idle') return;
   addLog(pm, evs.map(e => e.slice(2)).join('\n'), 'note');
-  pm.status = 'running'; pm.task = 'Thinking…';
+  pm.status = 'running'; pm.task = 'Thinking…'; pm.since ||= Date.now();
   const pre = pm.briefing ? pm.briefing + '\n\n' : ''; pm.briefing = '';
-  pm.push(`${pre}[system events — not from the boss]\n${evs.join('\n')}\n\nBriefly tell the boss what happened and what you recommend next.\n\n<status>\n${await statusText()}\n</status>`);
+  pm.push(`${pre}[system events — not from the boss]\n${evs.join('\n')}\n\nBriefly tell the boss what happened and what you recommend next.${evs.some(e => /error|issue|failed|conflict|blocked/i.test(e)) ? ' Something went wrong or is blocked: if the plan needs to change, propose a revised ```plan (new branch names for new work; never reuse a branch that already exists) or recovery ```actions, and say why.' : ''}\n\n<status>\n${await statusText()}\n</status>`);
   broadcast();
 }
 
@@ -835,6 +938,98 @@ async function planTaskState(t, branches) {
 const planBlocks = () => (pm?.log || []).flatMap(e => (e.blocks || []).filter(b => b.type === 'plan' && !b.dismissed));
 async function branchSet() { return new Set(lines(await git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']))); }
 
+// Auto-merge (opt-in): a finished branch that a reviewer approved, with no open issues, no conflicts and a small change, merges by itself.
+const AUTO_MAX_FILES = 6, AUTO_MAX_LINES = 250;
+let autoMerging = false;
+async function tickAutoMerge() {
+  if (!settings.autoMerge || autoMerging) return;
+  autoMerging = true;
+  try {
+    for (const [b, a] of [...agents]) {
+      const rv = a.review;
+      if (a.pm || a.status !== 'done' || a.autoTried || rv?.status !== 'done' || rv.verdict !== 'approve') continue;
+      const ch = await changesFor(b).catch(() => null);
+      if (!ch || !ch.gate.ok) continue;
+      const size = ch.files.reduce((n, f) => n + f.add + f.del, 0);
+      if (ch.files.length > AUTO_MAX_FILES || size > AUTO_MAX_LINES) continue; // too big to skip a human look
+      a.autoTried = true;
+      try { await action({ type: 'merge', branch: b }); pmEvent(a, 'was merged automatically', `approved by ${rv.reviewer}, ${ch.files.length} file(s), ${size} changed lines`); }
+      catch (e) { addLog(a, 'Auto-merge failed: ' + e.message, 'note'); }
+    }
+  } finally { autoMerging = false; }
+}
+
+// ---------- autopilot: "Merge" is an intent. The app clears every blocker itself and merges when the branch is ready ----------
+// It never needs the boss for the routine steps: finishing work, saving it, sending review issues back to the author,
+// running the tests (together with main), asking the author to fix failures or conflicts, and merging dependencies first.
+// It stops and reports (to the boss and the PM) only when it is stuck: out of fix attempts, or no progress for too long.
+const mergeQueue = new Map(); // branch -> { since, note, did: Set }
+let queueTicking = false;
+function queueMerge(branch, note = 'checking…') {
+  if (mergeQueue.has(branch)) return false;
+  mergeQueue.set(branch, { since: Date.now(), note, did: new Set(), conflictTries: 0 }); return true;
+}
+function giveUp(b, a, why, reason = '') {
+  mergeQueue.delete(b);
+  notify(`✋ ${b} needs you: ${why}${reason ? ' — ' + reason : ''}`, true);
+  if (a) { addLog(a, `Autopilot stopped: ${why}${reason ? ' (' + reason + ')' : ''}`, 'note'); pmEvent(a, 'autopilot stopped and needs the boss', `${why}${reason ? '. ' + reason : ''}`); }
+}
+async function tickMergeQueue() {
+  if (queueTicking || !mergeQueue.size) return; queueTicking = true;
+  try {
+    for (const [b, q] of [...mergeQueue]) {
+      const a = agents.get(b);
+      let i; try { i = await branchInfo(b); } catch { mergeQueue.delete(b); continue; }
+      if (!a || i.isMain || !i.ahead) { mergeQueue.delete(b); continue; }
+      if (Date.now() - q.since > 45 * 60 * 1000) { giveUp(b, a, 'it has been stuck for 45 minutes', i.reason); continue; }
+      if (!i.reason) { // all clear: merge it
+        mergeQueue.delete(b);
+        try { await action({ type: 'merge', branch: b }); pmEvent(a, 'was merged automatically by autopilot', ''); }
+        catch (e) { notify(`✗ ${b}: ${e.message}`, true); }
+        continue;
+      }
+      const tip = await git(['rev-parse', b]).catch(() => ''), mainSha = await git(['rev-parse', MAIN]).catch(() => '');
+      const once = k => { if (q.did.has(k)) return false; q.did.add(k); return true; };
+      const busy = a.status === 'running' || a.status === 'waiting' || a.review?.status === 'running';
+      if (busy) { q.note = a.status === 'waiting' ? 'waiting for an approval' : 'waiting for the agent to finish'; continue; }
+      if (i.uncommitted) { if (once('commit' + tip)) { try { await action({ type: 'commit', branch: b, message: 'save work before merging' }); } catch {} } q.note = 'saving the agent\'s work'; continue; }
+      const open = a.review?.status === 'done' ? a.review.comments.filter(c => c.status === 'open' && c.sev === 'issue') : [];
+      if (open.length) {
+        if ((a.autoFixes || 0) >= 2) { giveUp(b, a, 'review issues are still open after 2 fix attempts'); continue; }
+        if (a.status === 'done' && once('issues' + tip)) { try { a.autoFixes = (a.autoFixes || 0) + 1; reviewComments(b, 'send', open.map(c => c.id)); addLog(a, `Autopilot sent ${open.length} review issue(s) to the agent to fix.`, 'note'); } catch (e) { giveUp(b, a, e.message); continue; } }
+        q.note = 'agent is fixing the review issues'; continue;
+      }
+      if (i.conflicts?.length) {
+        if (q.conflictTries >= 2) { giveUp(b, a, `still conflicts with ${MAIN} in ${i.conflicts.slice(0, 3).join(', ')}`); continue; }
+        if (a.status === 'done' && once('conf' + tip + mainSha)) {
+          q.conflictTries++;
+          try { sendToAgent(b, `Branch ${MAIN} now has changes that conflict with yours in: ${i.conflicts.join(', ')}. Please run "git merge ${MAIN}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary.`); addLog(a, 'Autopilot asked the agent to resolve a merge conflict.', 'note'); } catch (e) { giveUp(b, a, e.message); continue; }
+        }
+        q.note = 'agent is resolving a conflict'; continue;
+      }
+      if (settings.testCmd) {
+        const t = i.tests;
+        if (!t) { if (once('run' + tip + mainSha)) runTests(b).catch(e => { if (!/already running/.test(e.message)) addLog(a, 'Tests could not start: ' + e.message, 'note'); }); q.note = 'running the tests'; continue; }
+        if (t.status === 'running') { q.note = 'running the tests'; continue; }
+        if (t.status === 'fail') {
+          const dep = await findDependency(b, t.out).catch(() => null);
+          if (dep) {
+            if (agents.get(dep.branch) && !mergeQueue.has(dep.branch)) queueMerge(dep.branch, `needed by ${b}`);
+            q.note = `waiting for ${dep.branch} to be merged first`;
+            if (!agents.get(dep.branch)) giveUp(b, a, `its tests need ${dep.file} from ${dep.branch}, which has no active agent`);
+            continue;
+          }
+          if ((a.autoFixes || 0) >= 2) { giveUp(b, a, 'the tests still fail after 2 fix attempts'); continue; }
+          if (a.status === 'done' && once('fix' + tip)) autoFixTests(b, t);
+          q.note = 'agent is fixing the failing tests'; continue;
+        }
+      }
+      q.note = i.reason;
+    }
+  } finally { queueTicking = false; }
+}
+setInterval(() => { if (mergeQueue.size) tickMergeQueue().catch(e => console.error('queue', e.message)); }, 3000);
+
 // Start approved tasks whose dependencies are merged. Called on every state refresh.
 async function tickPlans() {
   const blocks = planBlocks(); if (!blocks.length) return;
@@ -872,9 +1067,163 @@ async function pmView() {
 }
 
 // ---------- actions ----------
+// ---------- test gate, preview, open folder, undo merge, budget ----------
+const sendAll = obj => { const s = JSON.stringify(obj); for (const c of wss.clients) if (c.readyState === 1) c.send(s); };
+const tailText = s => { s = String(s || '').replace(/\x1b\[[0-9;]*m/g, '').trim(); return s.length > 6000 ? '…' + s.slice(-6000) : s; };
+
+// Run the project's test command on what would exist AFTER the merge: this branch combined with the latest main.
+// (Branches are built in parallel, so a branch that needs a file from another branch passes once that one is merged.)
+async function runTests(branch, wait = false) {
+  if (!settings.testCmd) throw new Error('No test command is set — add one in Settings');
+  const i = await branchInfo(branch);
+  if (i.isMain) throw new Error('Pick an agent branch to test');
+  if (!i.hasWt) throw new Error('No worktree for this branch');
+  if (i.working) throw new Error(`${i.agent.name} is still working`);
+  if (i.uncommitted) throw new Error('Commit the changes first, so the tests run on exactly what would be merged');
+  if (testRes.get(branch)?.status === 'running') throw new Error('The tests are already running');
+  const rec = { status: 'running', out: '', tip: await git(['rev-parse', branch]), main: await git(['rev-parse', MAIN]), withMain: false, at: Date.now(), code: null };
+  testRes.set(branch, rec); broadcast();
+  let done; const finished = new Promise(r => { done = r; });
+  let cwd = i.dir, tmp = null;
+  const dropTmp = async () => { if (tmp) { await git(['worktree', 'remove', '--force', tmp]).catch(() => {}); tmp = null; } };
+  const finish = async (err, so, se, killed) => {
+    await dropTmp();
+    rec.out = tailText((so || '') + (se ? '\n' + se : '')) + (killed ? '\n[stopped: took longer than 3 minutes]' : '');
+    rec.code = err ? (typeof err.code === 'number' ? err.code : 1) : 0; rec.status = err ? 'fail' : 'pass'; rec.at = Date.now();
+    notify(err ? `✗ Tests failed on ${branch}` : `✓ Tests passed on ${branch}${rec.withMain ? ` (together with latest ${MAIN})` : ''}`, !!err);
+    if (!err) { const ag = agents.get(branch); if (ag) ag.autoFixes = 0; } else await autoFixTests(branch, rec);
+    broadcast(); done();
+  };
+  if (i.behind > 0) { // main has moved on: test the combination, in a throwaway checkout
+    tmp = path.join(WT_ROOT, '.test-' + branch.replace(/[\\/]/g, '-'));
+    try {
+      await git(['worktree', 'remove', '--force', tmp]).catch(() => {});
+      await git(['worktree', 'add', '--detach', tmp, branch]);
+      await git(['-c', 'user.name=Agent Hub', '-c', 'user.email=agent@local', 'merge', '--no-edit', MAIN], tmp);
+      cwd = tmp; rec.withMain = true;
+    } catch (e) { await finish(Object.assign(new Error('merge'), { code: 1 }), `Could not combine this branch with the latest ${MAIN} to test it: ${String(e.message).split('\n')[0]}`, '', false); if (wait) await finished; return; }
+  }
+  execCb(settings.testCmd, { cwd, timeout: 180000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, so, se) => { finish(err, so, se, !!err?.killed); });
+  if (wait) await finished;
+}
+
+// If the failure is only a missing file that another unmerged branch provides, say so. Retrying the agent cannot help.
+async function findDependency(branch, out) {
+  const m = /Cannot find module '\.{1,2}\/([\w./-]+)'|No module named '?([\w.]+)'?|cannot find package '([\w./-]+)'|Could not resolve '\.{1,2}\/([\w./-]+)'/i.exec(out || '');
+  const name = m && (m[1] || m[2] || m[3] || m[4]); if (!name) return null;
+  const base = name.split('/').pop().replace(/\.(c|m)?(j|t)sx?$|\.py$/i, '');
+  for (const b of lines(await git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).catch(() => ''))) {
+    if (b === MAIN || b === branch) continue;
+    const files = lines(await git(['ls-tree', '-r', '--name-only', b]).catch(() => ''));
+    const eb = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`(^|/)${eb}\\.(c|m)?(j|t)sx?$|(^|/)${eb}\\.py$`, 'i');
+    if (files.some(f => re.test(f))) return { file: name, branch: b };
+  }
+  return null;
+}
+
+// A failing test is the agent's job first: send it the output and let it investigate and fix (twice at most), then tell the PM.
+async function autoFixTests(branch, rec) {
+  const a = agents.get(branch); if (!a) return;
+  const dep = await findDependency(branch, rec.out).catch(() => null);
+  if (dep) { // not the agent's bug: the code it needs is on another branch that is not merged yet
+    addLog(a, `The tests need "${dep.file}", which lives on ${dep.branch} and is not merged into ${MAIN} yet. Merge ${dep.branch} first, then run the tests again.`, 'note');
+    notify(`ℹ ${branch} needs ${dep.branch} merged first (it provides ${dep.file})`);
+    pmEvent(a, 'tests wait for another branch', `The tests need "${dep.file}", which only exists on ${dep.branch}. Merge ${dep.branch} into ${MAIN} first; the tests then run together with it.`);
+    return;
+  }
+  if (!settings.autoFix || a.status !== 'done') return;
+  if ((a.autoFixes || 0) >= 2) { pmEvent(a, 'tests still fail after 2 automatic fix attempts', rec.out.replace(/\s+/g, ' ').slice(-200)); return; }
+  a.autoFixes = (a.autoFixes || 0) + 1;
+  addLog(a, `The tests failed — asking the agent to investigate and fix it (attempt ${a.autoFixes} of 2).`, 'note');
+  try {
+    sendToAgent(branch, `The project's tests failed on your branch${rec.withMain ? ` (tested together with the latest ${MAIN})` : ''}.\nCommand: ${settings.testCmd}\nOutput:\n${rec.out.slice(-2500)}\n\nInvestigate the cause and fix it (fix the code, unless the test itself is wrong). If it fails only because it needs code that is not part of your task, do NOT invent or copy that code: reply saying exactly what is missing, and stop. Commit your fix and reply with a short summary.`);
+    notify(`🔧 ${branch}: asked the agent to fix the failing tests (attempt ${a.autoFixes} of 2)`);
+  } catch (e) { addLog(a, e.message, 'note'); }
+}
+
+// Serve a worktree's files on a private local port so the boss can open the result in a browser.
+async function startPreview(branch) {
+  const i = await branchInfo(branch);
+  if (!i.hasWt) throw new Error('No worktree for this branch');
+  let p = previews.get(branch);
+  if (!p) {
+    const dir = i.dir;
+    const srv = http.createServer((req, res) => {
+      const f0 = /(^|\/)\.git(\/|$)/.test(req.url.split('?')[0]) ? null : safeJoin(dir, req.url);
+      if (!f0) { res.writeHead(403); return res.end('Not allowed'); }
+      try {
+        let f = f0;
+        if (fs.statSync(f).isDirectory()) {
+          const idx = path.join(f, 'index.html');
+          if (!fs.existsSync(idx)) { // not a web page: show what is in the folder instead of a blank error
+            const rel = path.relative(dir, f).split(path.sep).filter(Boolean).join('/');
+            const esc = x => x.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+            const items = fs.readdirSync(f, { withFileTypes: true }).filter(e => e.name !== '.git').sort((x, y) => y.isDirectory() - x.isDirectory() || x.name.localeCompare(y.name))
+              .map(e => `<li><a href="/${esc(rel ? rel + '/' : '')}${encodeURIComponent(e.name)}${e.isDirectory() ? '/' : ''}">${esc(e.name)}${e.isDirectory() ? '/' : ''}</a></li>`).join('');
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            return res.end(`<!doctype html><meta charset="utf-8"><title>${esc(branch)}</title><style>body{font:15px system-ui;background:#111;color:#ddd;margin:32px}a{color:#8ab4ff}li{margin:4px 0}</style><h2>${esc(branch)}</h2><p>This branch has no index.html, so it isn't a web page. Here are its files:</p><ul>${items}</ul>`);
+          }
+          f = idx;
+        }
+        res.writeHead(200, { 'content-type': MIME[path.extname(f).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' }); res.end(fs.readFileSync(f));
+      } catch { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('Not found'); }
+    });
+    await new Promise((ok, no) => { srv.once('error', no); srv.listen(0, '127.0.0.1', ok); });
+    p = { server: srv, port: srv.address().port }; previews.set(branch, p);
+  }
+  return `http://127.0.0.1:${p.port}/`;
+}
+function stopPreview(branch) { const p = previews.get(branch); if (p) { try { p.server.close(); p.server.closeAllConnections?.(); } catch {} previews.delete(branch); } }
+
+function openOnDesktop(target, editor = false) {
+  const q = `"${String(target).replace(/"/g, '')}"`;
+  const cmd = editor ? `code ${q}` : process.platform === 'win32' ? `explorer.exe ${q}` : process.platform === 'darwin' ? `open ${q}` : `xdg-open ${q}`;
+  const c = spawn(cmd, { shell: true, detached: true, stdio: 'ignore', windowsHide: true });
+  c.on('error', e => notify(`Couldn't open it: ${e.message}`, true)); c.unref();
+  if (editor) c.on('exit', code => { if (code) notify('Couldn\'t start VS Code — is the "code" command installed?', true); });
+}
+
+// Undo a merge the safe way: a new commit that reverses it. History is never rewritten.
+async function undoMerge(branch) {
+  const m = (await mergedList(60)).find(x => x.branch === branch);
+  if (!m) throw new Error('No recent merge of that branch was found');
+  if (lines(await git(['status', '--porcelain'])).length) throw new Error('Your main folder has uncommitted changes — commit or stash them first');
+  const done = await git(['log', MAIN, '-n', '100', '--format=%s']);
+  if (done.includes(`Revert "merge: ${branch} into ${MAIN}"`)) throw new Error('That merge was already undone');
+  try { await git(['-c', 'user.name=You', '-c', 'user.email=you@local', 'revert', '-m', '1', '--no-edit', await git(['rev-parse', m.hash])]); }
+  catch { await git(['revert', '--abort']).catch(() => {}); throw new Error('Could not undo it cleanly because later changes overlap. Nothing was changed.'); }
+  notify(`✓ Undid the merge of ${branch} (a new commit reverses it; nothing was deleted)`);
+}
+
+// Token budget: when the project's total reaches the cap, stop every agent once and refuse new work until it is raised.
+let budgetStopped = false;
+const budgetHit = () => overBudget(totalTokens(), settings.budget);
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
+function tickBudget() {
+  if (!budgetHit()) { budgetStopped = false; return; }
+  if (budgetStopped) return; budgetStopped = true;
+  for (const a of [...agents.values(), ...(pm ? [pm] : [])]) if (a.status === 'running' || a.status === 'waiting') a.ctl.abort();
+  notify(`Token budget reached (${fmtTok(settings.budget)}). All agents were paused. Raise the budget in Settings to continue.`, true);
+}
+const checkBudget = () => { if (budgetHit()) throw new Error(`Token budget reached (${fmtTok(settings.budget)} used). Raise it in Settings to continue.`); };
+
 async function action(msg) {
   const { type, branch } = msg;
   switch (type) {
+    case 'run_tests': return runTests(branch);
+    case 'preview': { const url = await startPreview(branch); return sendAll({ type: 'open', url }); }
+    case 'preview_stop': return stopPreview(branch);
+    case 'open_folder': { const i = await branchInfo(branch); if (!i.hasWt) throw new Error('No worktree for this branch'); return openOnDesktop(i.dir); }
+    case 'open_editor': { const i = await branchInfo(branch); if (!i.hasWt) throw new Error('No worktree for this branch'); return openOnDesktop(i.dir, true); }
+    case 'undo_merge': return undoMerge(branch);
+    case 'allow_cmd': {
+      const a = agents.get(branch), r = a?.req;
+      if (!r || r.id !== msg.id) throw new Error('That request is no longer waiting');
+      const cmd = (r.tool === 'Bash' || r.tool === 'PowerShell') ? normCmd(r.text.replace(/^Run: /, '')) : '';
+      if (!cmd || !canRemember(cmd)) throw new Error('Only a single plain command can be remembered (no chaining or redirects). Allow it once instead.');
+      if (!settings.allow.includes(cmd)) settings.allow.push(cmd);
+      saveSettings(); pending.get(r.id)?.(true); return notify(`✓ "${cmd}" is now always allowed in this project (undo in Settings)`);
+    }
     case 'start': return startAgent(msg.branch.trim(), msg.prompt.trim(), msg.harness || 'claude', msg.from);
     case 'resolve': { const f = pending.get(msg.id); if (f) f(!!msg.allow); return; }
     case 'send': return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
@@ -922,11 +1271,20 @@ async function action(msg) {
       return notify(`✓ git commit -m "${m}"`);
     }
     case 'merge': {
+      // With a test gate, Merge runs the tests first if nobody has yet, then merges only if they pass.
+      if (settings.testCmd) {
+        const i = await branchInfo(branch);
+        if (!i.isMain && i.ahead && i.hasWt && !i.working && !i.uncommitted && !i.tests) { notify(`Running the tests on ${branch} before merging…`); await runTests(branch, true); }
+      }
       const gate = (await changesFor(branch)).gate;
-      if (!gate.ok) throw new Error(`Can't merge: ${gate.reason}`);
+      if (!gate.ok) {
+        const i2 = await branchInfo(branch);
+        if (settings.autoFix && agents.has(branch) && !i2.isMain && i2.ahead) { queueMerge(branch, gate.reason); return notify(`⏳ ${branch}: working through “${gate.reason}” — it will merge by itself when it is ready`); }
+        throw new Error(`Can't merge: ${gate.reason}`);
+      }
       try { await git(['merge', '--no-ff', '-m', `merge: ${branch} into ${MAIN}`, branch]); }
       catch (e) { await git(['merge', '--abort']).catch(() => {}); throw new Error('Merge conflict — merge aborted, main is unchanged'); }
-      cleanup(branch, false); return notify(`✓ git merge --no-ff ${branch}`);
+      mergeQueue.delete(branch); cleanup(branch, false); return notify(`✓ git merge --no-ff ${branch}`);
     }
     case 'rebase': {
       const i = await branchInfo(branch);
@@ -943,6 +1301,20 @@ async function action(msg) {
       const args = msg.force ? ['push', '--force-with-lease', 'origin', branch] : ['push', '-u', 'origin', branch];
       await git(args); return notify(`✓ git ${args.join(' ')}`);
     }
+    case 'set_setting': {
+      if (msg.key === 'autoResume' || msg.key === 'autoMerge' || msg.key === 'autoFix' || msg.key === 'autopilot') { settings[msg.key] = !!msg.value; if (msg.key === 'autopilot' && settings.autopilot) for (const [b, ag] of agents) if (!ag.pm && ag.status === 'done') queueMerge(b, 'checking…'); }
+      else if (msg.key === 'testCmd') { settings.testCmd = String(msg.value || '').trim().slice(0, 300); testRes.clear(); }
+      else if (msg.key === 'budget') { settings.budget = Math.max(0, Math.round(Number(msg.value) || 0)); budgetStopped = false; }
+      else if (msg.key === 'allowDel') settings.allow = settings.allow.filter(x => x !== msg.value);
+      else throw new Error('Unknown setting');
+      saveSettings(); return;
+    }
+    case 'cleanup_merged': {
+      const list = await staleBranches(await mergedList(60), lines(await git(['for-each-ref', '--format=%(refname:short)', 'refs/heads'])));
+      for (const b of list) await cleanup(b, true);
+      await git(['worktree', 'prune']).catch(() => {});
+      return notify(list.length ? `✓ Cleaned up ${list.length} merged branch${list.length > 1 ? 'es' : ''}: ${list.join(', ')}` : 'Nothing to clean up');
+    }
     case 'delete': {
       if (branch === MAIN) throw new Error('This is the main branch');
       const a = agents.get(branch);
@@ -953,8 +1325,9 @@ async function action(msg) {
 }
 async function cleanup(branch, deleteBranch) {
   const live = agents.get(branch);
+  if (live) addGone(live);
   live?.close?.(); // ends the agent's session (its process exits)
-  agents.delete(branch);
+  agents.delete(branch); stopPreview(branch); testRes.delete(branch);
   if (live) await new Promise(r => setTimeout(r, 1200)); // let the process release the folder (Windows)
   const dir = path.join(WT_ROOT, branch.replace(/[\\/]/g, '-'));
   await git(['worktree', 'remove', '--force', dir]).catch(() => {});
@@ -988,6 +1361,7 @@ wss.on('connection', async ws => {
 if (!fs.existsSync(REPO)) { console.error(`Folder not found: ${REPO}\nUsage: node server.mjs <path-to-git-repo> [port]`); process.exit(1); }
 try { MAIN = await git(['symbolic-ref', '--short', 'HEAD']); }
 catch { console.error(`Not a git repo with at least one commit: ${REPO}\nRun: git init -b main && git add -A && git commit -m init`); process.exit(1); }
+loadSettings();
 loadPm();
 await restoreAgents();
 process.on('exit', () => { savePm(); saveAgents(); });

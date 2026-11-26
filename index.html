@@ -71,7 +71,7 @@
   .btitle{position:absolute;left:18px;top:14px;max-width:55%;pointer-events:none}
   .btitle b{display:block;font:600 20px var(--serif);color:var(--me)}
   .btitle span{display:block;margin-top:2px;font:14px "Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(--ms);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .mtag.mhd{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--ms)}
+  .mtag.mhd{font-weight:700;font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:var(--me)}
   .mfoot{position:absolute;left:16px;right:16px;bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;font:12px ui-monospace,Consolas,monospace;color:var(--ms);pointer-events:auto}
   #boardToggle{position:absolute;top:10px;right:12px;z-index:3;font-size:12px;padding:5px 10px;border-radius:7px}
   #meshToggle{position:absolute;top:10px;right:12px;z-index:3;font-size:12px;padding:5px 10px;border-radius:7px}
@@ -183,6 +183,20 @@
   #legend .lfoot{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
   /* all agents (every project side by side) */
   #vAll{overflow:auto}
+  #vUsage{overflow:auto;padding:22px 26px 40px}
+  .ug{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin-bottom:14px}
+  .uc{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .uc h4{margin:0 0 10px;font:600 12px var(--sans,inherit);letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
+  .uc.wide{grid-column:1/-1}
+  .big{font:600 30px var(--serif);line-height:1.1}.usub{color:var(--dim);font-size:13px;margin-top:4px}
+  .ubr2{display:grid;grid-template-columns:1fr auto;gap:5px 12px;margin-top:12px;font-size:13px}.ubr2 span{color:var(--dim)}.ubr2 b{font-weight:600;text-align:right}.utb{width:100%;border-collapse:collapse;font-size:13px}.utb th{text-align:left;color:var(--dim);font-weight:500;padding:6px 10px 6px 0;border-bottom:1px solid var(--line)}.utb td{padding:7px 10px 7px 0;border-bottom:1px solid var(--line)}.uc .big{background:none;padding:0}.ring{display:flex;align-items:center;gap:18px}.ring svg{flex:none}
+  .ubr{display:grid;grid-template-columns:minmax(90px,190px) 1fr 120px;gap:10px;align-items:center;padding:5px 0;font-size:13px}
+  .ubr .tr{height:10px;border-radius:6px;background:var(--line);overflow:hidden}.ubr .tr i{display:block;height:100%;border-radius:6px}
+  .ubr code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ubr .v{text-align:right;color:var(--dim)}
+  .stk{display:flex;height:16px;border-radius:8px;overflow:hidden;background:var(--line);margin:4px 0 10px}.stk i{display:block;height:100%}
+  .lg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--dim)}.lg b{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:baseline}
+  .bud{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}.bud input{width:90px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+  .bud button{font-size:12px;padding:4px 10px}
   .inbox{margin:14px 18px 0;padding:12px 14px;background:var(--t-wait);border:1px solid var(--ring-wait);border-radius:12px}
   .inbox h3{font:600 16px var(--serif);margin:0 0 6px;color:var(--on-need)}
   .inbox .irow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--inbox-line)}
@@ -213,6 +227,10 @@
   .rv{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px;margin:0 0 12px}
   .rv.rv-ok{border-color:var(--line-merged)}
   .rsel{width:auto;padding:4px 8px}
+  .tout{margin:8px 0;padding:8px;max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:11px/1.5 ui-monospace,Consolas,monospace;background:var(--diff-bg);border:1px solid var(--line);border-radius:8px}
+  .srow input[type=text],.srow input[type=number]{width:200px;padding:5px 8px}
+  .sup{list-style:none;margin:6px 0 0;padding:0}.sup li{display:flex;gap:8px;align-items:center;padding:3px 0;font-size:12px}.sup li span{flex:1;min-width:0;word-break:break-all}
+  .chk{display:flex;gap:8px;align-items:flex-start;padding:4px 0;font-size:13px}.chk b{min-width:14px}.chk small{display:block;color:var(--dim);font-size:11.5px}
   .rc{border-top:1px solid var(--line);padding:7px 0;font-size:13px}.rc.rcd{opacity:.55}
   .rc code{font:11px monospace;color:var(--dim)}
   .rx{border:0;background:none;color:var(--dim);padding:0 4px;font-size:12px;text-decoration:underline}
@@ -293,6 +311,15 @@
     button{min-height:34px}
     .pj{padding:6px 12px}
   }
+  .srow{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+  .srow>span{flex:1;min-width:0}.srow input[type=checkbox]{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}.srow button{flex:none}.srow small{display:block;color:var(--dim);margin-top:2px;font-size:12px}
+  .srow input[type=number]{width:90px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+  .shd{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}.shd b{font:600 17px var(--serif)}
+  .ubar{height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin:6px 0 2px}.ubar i{display:block;height:100%;background:var(--accent)}
+  .hit{display:block;width:100%;text-align:left;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--text);cursor:pointer}
+  .hit:hover,.hit:focus{background:var(--t-accent)}.hit small{color:var(--dim);display:block}.hit b{font-weight:600}
+  .gh{color:var(--dim);font-size:11px;letter-spacing:.06em;text-transform:uppercase;margin:10px 4px 2px}
+  #tpl{display:flex;gap:6px;flex-wrap:wrap;padding:6px 12px 0}#tpl button{font-size:12px;padding:3px 9px;border-radius:99px}
   @media (max-height:760px){#stripwrap{height:170px}}
   @media (prefers-reduced-motion:reduce){.bar-run i{animation:none;margin-left:0}}
 </style>
@@ -304,6 +331,8 @@
   <span class="chip" id="agentsChip" hidden>0 agents</span>
   <button class="chip need" id="needChip" hidden></button>
   <span class="sp"></span>
+  <button id="searchBtn" title="Search commits and chats (Ctrl+K)">Search</button>
+  <button id="setBtn" title="Automation and cleanup">Settings</button>
   <button id="legendBtn" title="What do the symbols mean?">Legend</button>
   <button id="themeBtn" title="Switch the theme">Dark</button>
   <button class="pri" id="newBtn">+ New agent</button>
@@ -316,6 +345,7 @@
     <button class="nav" data-view="command">Command</button>
     <button class="nav" data-view="board">Board</button>
     <button class="nav" data-view="history">History</button>
+    <button class="nav" data-view="usage">Usage</button>
     <div class="legend">
       <span><i class="badge s-running"></i>working</span>
       <span><i class="badge s-waiting"></i>needs you</span>
@@ -331,6 +361,7 @@
       <button id="ovToggle" hidden></button>
     </div>
     <div class="view" id="vAll" hidden></div>
+    <div class="view" id="vUsage" hidden></div>
     <div class="view" id="vCommand">
       <svg id="orbit"></svg>
       <div id="mesh3d" hidden><canvas id="meshCv"></canvas><div id="meshLbl"></div></div>
@@ -351,12 +382,16 @@
     <div id="ph"></div>
     <div id="pb"></div>
     <div id="pf"></div>
+    <div id="tpl" hidden></div>
     <form id="composer"><textarea id="chatIn" rows="1"></textarea><button class="pri" id="chatSend" type="submit">Send</button></form>
   </section>
   <div id="scrim" aria-hidden="true"></div>
 </div>
 
 <div id="legend" hidden role="dialog" aria-label="Legend"></div>
+
+<dialog id="setDlg"><div id="setBody"></div></dialog>
+<dialog id="findDlg" style="width:560px"><input id="findIn" type="search" placeholder="Search commits, agent chats, PM chat…" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);font:inherit"><div id="findOut" style="margin-top:10px;max-height:56vh;overflow:auto"></div></dialog>
 
 <dialog id="dlg">
   <form method="dialog" id="form">
@@ -433,7 +468,9 @@ function connect(){
     if(m.type==='hub_added'){closeProjDlg();selectProject(m.id);return}
     if(m.type==='hub_error'){if(m.setup){showSetup(m.setup);return}const x=$('#pErr');x.textContent=m.msg;x.hidden=false;$('#pGo').disabled=false;return}
     const mine=!m.project||m.project===CUR;
-    if(m.type==='state'){const p=PROJ[m.project];if(p)p.state=m.state;
+    if(m.type==='hub_check'){SETUP=m.items;if($('#setDlg').open&&S){$('#setBody').innerHTML=setHtml();wireSettings()}return}
+    if(m.type==='open'){toast('Opened the preview');try{window.open(m.url,'_blank')}catch{}return}
+    if(m.type==='state'){const p=PROJ[m.project];if(p){notifyDiff(m.project,p.state,m.state);p.state=m.state}
       if(!mine){renderTop();if(GLOBAL.includes(VIEW))render();return}
       S=m.state;
       if(!OPENED[CUR]&&!GLOBAL.includes(VIEW)){OPENED[CUR]=true;if(!PANEL&&wide()){PANEL=PM;TAB='chat';FORCE_BOTTOM=true}} // the PM is the boss's front door
@@ -724,14 +761,14 @@ function gotoCommit(id){setView('history');setTimeout(()=>{const r=document.quer
 // ---------- render ----------
 function render(){
   renderTop();
-  const showAll=VIEW==='all',showOv=VIEW==='overview'||(!S&&!showAll); // no project open yet (or still starting) shows the project list
+  const showAll=VIEW==='all',showUse=VIEW==='usage'&&!!S,showOv=VIEW==='overview'||(!S&&!showAll); // no project open yet (or still starting) shows the project list
   document.querySelectorAll('#rail .nav').forEach(b=>b.classList.toggle('on',b.dataset.view===(showAll?'all':showOv?'overview':VIEW)));
-  $('#vAll').hidden=!showAll;$('#vOverview').hidden=!showOv;
+  $('#vAll').hidden=!showAll;$('#vUsage').hidden=!showUse;$('#vOverview').hidden=!showOv;
   { // Command / Board / History need an open project: say so instead of silently staying on Projects
-    const nn=$('#noProjNote'),needs=!S&&!showAll&&['command','board','history'].includes(VIEW);
-    const names={command:'Command',board:'Board',history:'History'};
+    const nn=$('#noProjNote'),needs=!S&&!showAll&&['command','board','history','usage'].includes(VIEW);
+    const names={command:'Command',board:'Board',history:'History',usage:'Usage'};
     nn.hidden=!needs;if(needs)nn.textContent=Object.keys(PROJ).length?`${names[VIEW]} shows one project. Pick a project first (still starting?).`:`${names[VIEW]} shows a project's team. Add a project first, then it will appear here.`}
-  if(showAll||showOv){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;showAll?renderAll():renderOverview();return}
+  if(showAll||showOv||showUse){$('#vCommand').hidden=true;$('#vBoard').hidden=true;$('#vHistory').hidden=true;$('#panel').hidden=true;showAll?renderAll():showUse?renderUsage():renderOverview();return}
   $('#vCommand').hidden=VIEW!=='command';$('#vBoard').hidden=VIEW!=='board';$('#vHistory').hidden=VIEW!=='history';
   if(VIEW==='command'){renderOrbit();renderStrip()}
   else if(VIEW==='board')renderBoard();
@@ -1060,12 +1097,17 @@ function boardMakeNode(key,lane0){
   boardStyleNode(node);return node;
 }
 function boardFree(n){const B=BOARD;B.grp.remove(n.dot,n.halo,n.lane,n.pul,n.sig);[n.dot,n.lane,n.pul,n.sig].forEach(o=>{o.geometry.dispose();o.material.dispose()});n.halo.material.dispose();n.tag.remove();n.sub.remove();n.btns.remove();n.hitEl.remove()}
+// A finished agent with no commits and no loose changes: nothing to merge. 'merged' = its work is already in main.
+function noWork(br){const w=S.worktrees.find(x=>x.br===br);return w&&w.ahead===0&&!w.dirty?(w.merged?'merged':'empty'):''}
+function removeEmpty(br){if(confirm('Remove '+br+'?\n\nIt has no changes of its own, so nothing is lost.'))send({type:'delete',branch:br})}
 function boardStage(k){return k.state==='todo'?'planned':k.state==='running'?'working':k.state==='merged'?'merged':'needs'}
 function boardSub(k,a){
   const t=k.t;
   if(k.state==='todo')return t.error?'error: '+t.error.slice(0,50):t.approved?(t.blocked?'approved · starts when '+t.after.join(', ')+' is merged':'starting…'):(t.blocked?'waits for '+t.after.join(', '):t.after.length?'unblocked · ready now':'ready to start');
   if(k.state==='running'){const s=a?.since?Math.max(0,Math.round((Date.now()-a.since)/1000)):0;return 'working'+(a?.since?' · '+(s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m'):'')+(a?.touched?' · '+a.touched+' file'+(a.touched>1?'s':'')+' edited':'')}
   if(k.state==='waiting')return 'wants to: '+(a?.req?.text||'').slice(0,50);
+  if(k.state==='done'&&noWork(k.branch))return noWork(k.branch)==='merged'?'already merged · leftover branch':'finished · made no changes';
+  if(k.state==='done'&&a?.queued)return 'merging automatically · '+a.queued;
   if(k.state==='done')return 'finished · '+reviewLine(a).replace(/\.$/,'').toLowerCase();
   if(k.state==='stopped')return 'stopped'+(a?.error&&a.error!=='Stopped'?' · '+a.error.slice(0,40):'');
   return '';
@@ -1075,8 +1117,10 @@ function boardButtons(n,k,a,toStart){
   const out=[];
   if(k.state==='todo'&&k.plan&&!k.t.approved&&!k.t.error)out.push(b(k.t.blocked?'Approve':'Start','pri',()=>send({type:'pm_plan',entry:k.e.id,block:k.bi,task:k.t.id})));
   else if(k.state==='waiting'&&a?.req){const id=a.req.id;out.push(b('Allow','pri',()=>send({type:'resolve',id,allow:true})),b('Deny','',()=>send({type:'resolve',id,allow:false})))}
+  else if(k.state==='done'&&noWork(k.branch))out.push(b('Open chat','pri',()=>{PANEL=null;openPanel(k.branch)}),b('Remove','',()=>removeEmpty(k.branch)));
   else if(k.state==='done')out.push(b('Review','',()=>{PANEL=null;openPanel(k.branch);setTab('changes')}),b('Merge','pri',()=>send({type:'merge',branch:k.branch})));
   else if(k.state==='stopped')out.push(b('Resume','pri',()=>send({type:'resume',branch:k.branch})));
+  else if(k.state==='merged')out.push(b('Undo','',()=>{if(confirm('Undo the merge of '+k.branch+'?\n\nThis adds a new commit that reverses it. Nothing is deleted, and you can see it in History.'))send({type:'undo_merge',branch:k.branch})}));
   n.btns.replaceChildren(...out);
 }
 function boardSync(){
@@ -1156,8 +1200,9 @@ function renderBoardClassic(){
         :`<div class="cs">${t.blocked?'Waits for '+t.after.map(esc).join(', '):t.after.length?'<b style="color:var(--done)">Unblocked — ready now</b>':'Ready to start'}</div><div class="req"><button class="ok" data-bplan="${k.e.id}" data-bb="${k.bi}" data-bt="${esc(t.id)}">${t.blocked?'Approve':'Start'}</button></div>`}
     else if(k.state==='running')body=`<div class="cs">${esc((a?.task||'Working…').slice(0,60))}${liveBits(a)}${helpersLine(a)?` · ${esc(helpersLine(a))}`:''}</div><div class="bar-run"><i></i></div>`;
     else if(k.state==='waiting')body=`<div class="cs" style="color:var(--wait)">Wants to: ${esc((a?.req?.text||'').slice(0,70))}</div>${a?.req?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div>`:''}`;
+    else if(k.state==='done'&&noWork(k.branch))body=`<div class="cs" style="color:var(--wait)">${noWork(k.branch)==='merged'?'Already merged into '+esc(S.main)+' — this is a leftover branch.':'Finished, but it saved no changes, so there is nothing to merge.'}</div><div class="req"><button data-bchat="${esc(k.branch)}">Open chat</button><button data-bremove="${esc(k.branch)}">Remove</button></div>`;
     else if(k.state==='done')body=`<div class="cs">Finished. ${esc(reviewLine(a))}</div><div class="req"><button data-brev="${esc(k.branch)}">Review</button><button class="ok" data-bmerge="${esc(k.branch)}">Merge</button></div>`;
-    else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">Stopped${a?.error&&a.error!=='Stopped'?' — '+esc(a.error.slice(0,60)):''}</div><div class="req"><button class="ok" data-bresume="${esc(k.branch)}">Resume</button></div>`;
+    else if(k.state==='stopped')body=`<div class="cs" style="color:var(--danger)">${esc(errTitle(a))}</div><div class="req"><button class="ok" data-bresume="${esc(k.branch)}">${a?.errKind?'Retry':'Resume'}</button></div>`;
     else if(k.state==='merged')body=`<div class="cs" style="color:var(--done)">Merged into ${esc(S.main)}${k.hash?` · <code>${esc(k.hash)}</code>`:''}</div>`;
     return `<div class="card" ${a?`data-bopen="${esc(k.branch)}"`:''}><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(k.title)}</b></div><div class="cs"><code>${esc(k.branch)}</code>${k.agent?` · ${esc(agentLabel(k.agent))}`:""}</div>${body}</div>`};
   const col=(key,title)=>`<div class="col c-${key}"><h4><span>${title}</span><span>${cols[key].length}</span></h4>${cols[key].map(card).join('')||'<div class="note">Nothing here</div>'}</div>`;
@@ -1169,6 +1214,8 @@ function renderBoardClassic(){
   v.querySelectorAll('[data-bplan]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'pm_plan',entry:+b.dataset.bplan,block:+b.dataset.bb,task:b.dataset.bt})});
   v.querySelectorAll('[data-r]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'resolve',id:b.dataset.r,allow:b.dataset.a==='1'})});
   v.querySelectorAll('[data-bresume]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'resume',branch:b.dataset.bresume})});
+  v.querySelectorAll('[data-bchat]').forEach(b=>b.onclick=e=>{e.stopPropagation();PANEL=null;openPanel(b.dataset.bchat)});
+  v.querySelectorAll('[data-bremove]').forEach(b=>b.onclick=e=>{e.stopPropagation();removeEmpty(b.dataset.bremove)});
   v.querySelectorAll('[data-bmerge]').forEach(b=>b.onclick=e=>{e.stopPropagation();send({type:'merge',branch:b.dataset.bmerge})});
   v.querySelectorAll('[data-brev]').forEach(b=>b.onclick=e=>{e.stopPropagation();PANEL=null;openPanel(b.dataset.brev);setTab('changes')});
   v.querySelectorAll('[data-bopen]').forEach(c=>c.onclick=()=>{if(PANEL!==c.dataset.bopen){PANEL=null;openPanel(c.dataset.bopen)}});
@@ -1268,7 +1315,7 @@ function actionsHtml(e,bi,b){
         :`<span class="res ${it.status==='done'?'allowed':it.status==='error'?'denied':''}">${it.status==='done'?'✓ Done':it.status==='skipped'?'Skipped':'✕ '+esc(it.note)}</span>`}</div>`}).join('')+
     (open?`<div class="req"><button class="ok" data-act="all" data-e="${e.id}" data-b="${bi}">Approve all</button></div>`:'')+`</div>`}
 // Permission requests from the workers, shown in the PM chat so the boss only needs this one place.
-function teamAsks(){return S.worktrees.filter(w=>w.agent?.req).map(w=>`<div class="ask"><b>${esc(w.br)} (${esc(agentLabel(w.agent.h))}) wants to:</b>${w.agent.req.via?` <span class="pm">· for the helper “${esc(w.agent.req.via)}”</span>`:''}<code>${esc(w.agent.req.text)}</code><div class="req"><button class="ok" data-r="${w.agent.req.id}" data-a="1">Allow</button><button class="no" data-r="${w.agent.req.id}" data-a="0">Deny</button></div></div>`).join('')}
+function teamAsks(){return S.worktrees.filter(w=>w.agent?.req).map(w=>`<div class="ask"><b>${esc(w.br)} (${esc(agentLabel(w.agent.h))}) wants to:</b>${w.agent.req.via?` <span class="pm">· for the helper “${esc(w.agent.req.via)}”</span>`:''}<code>${esc(w.agent.req.text)}</code><div class="req"><button class="ok" data-r="${w.agent.req.id}" data-a="1">Allow</button><button class="no" data-r="${w.agent.req.id}" data-a="0">Deny</button>${['Bash','PowerShell'].includes(w.agent.req.tool)?`<button data-al="${esc(w.br)}|${w.agent.req.id}" title="Stop asking about this exact command in this project">Always allow this command</button>`:''}</div></div>`).join('')}
 function teamStrip(){const ws=S.worktrees.filter(w=>w.agent);
   return ws.length?`<div class="team">${ws.map(w=>`<button class="chip" data-goto="${esc(w.br)}"><i class="badge s-${SC[w.agent.status]}" style="margin:0"></i>${esc(w.br)}</button>`).join('')}</div>`:''}
 const STATUS_TXT={running:'Working…',waiting:'Waiting for you',done:'Finished — you can reply or review changes',idle:'Stopped'};
@@ -1287,7 +1334,7 @@ function chatHtml(a){
     if(l.kind==='sub')return subCard(a,l);
     if(l.kind==='ask'){const live=!l.res&&a.req&&a.req.text===l.text;
       return `<div class="ask"><b>Asked permission</b>${l.via?` <span class="pm">· for the helper “${esc(l.via)}”</span>`:''}<code>${esc(l.text)}</code>${live
-        ?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button></div><div class="hint">or type a reply below to tell it what to do instead</div>`
+        ?`<div class="req"><button class="ok" data-r="${a.req.id}" data-a="1">Allow</button><button class="no" data-r="${a.req.id}" data-a="0">Deny</button>${['Bash','PowerShell'].includes(a.req.tool)?`<button data-al="${esc(PANEL)}|${a.req.id}" title="Stop asking about this exact command in this project">Always allow this command</button>`:''}</div><div class="hint">or type a reply below to tell it what to do instead</div>`
         :`<span class="res ${l.res||''}">${l.res==='allowed'?'✓ Allowed':l.res==='denied'?'✕ Denied':'Not answered'}</span>`}</div>`}
     return `<div class="note">${esc(l.text)}</div>`}).join('');
   const empty=PANEL===PM&&!a.log.length?`<div class="note">Try: “Add a CHANGELOG and a short Usage section to the README.”</div>`:'';
@@ -1323,6 +1370,17 @@ function reviewHtml(a,d){
       ${c.status==='open'?`<button class="rx" data-rvc="${c.id}" title="Dismiss this comment">dismiss</button>`:`<span class="pm"> — ${c.status==='sent'?'sent to the author':c.status==='fixed'?'marked fixed':'dismissed'}</span>`}</div>`).join('')||'<div class="pm">No comments.</div>'}
     <div class="req">${open.length?`<button class="ok" data-rv="send">Send ${open.length} comment${open.length>1?'s':''} to ${esc(agentLabel(a.h))}</button><button data-rv="fixedall" title="The author already fixed these">Mark fixed</button><button data-rv="dismissall">Dismiss all</button>`:''}${sel}<button data-rv="ask">Re-review</button></div></div>`}
 
+// "Check it": try the result yourself (preview, folder, editor) and run the project's tests before merging.
+function checkHtml(d,ag){
+  const busy=ag&&(ag.status==='running'||ag.status==='waiting'),t=d.tests;
+  const tools=`<button data-tt="preview" title="Serves this branch's files on your computer only and opens them in your browser">Preview</button><button data-tt="open_folder">Open folder</button><button data-tt="open_editor">VS Code</button>`;
+  if(!d.testCmd)return `<div class="rv"><div class="pth"><b>Check it</b></div><div class="pm">Try the result yourself. To make passing tests a condition for merging, set a test command in Settings.</div><div class="req">${tools}</div></div>`;
+  const pill=!t?'<span class="pill">not run yet</span>':t.status==='running'?'<span class="pill p-running">running…</span>':t.status==='pass'?'<span class="pill p-done">passed</span>':'<span class="pill p-stopped">failed</span>';
+  const can=!busy&&!d.uncommitted&&t?.status!=='running';
+  return `<div class="rv ${t?.status==='pass'?'rv-ok':''}"><div class="pth"><b>Tests</b>${pill}</div><div class="pm"><code>${esc(d.testCmd)}</code> must pass before this can be merged. It runs on this branch together with the latest ${esc(S.main)}, i.e. what ${esc(S.main)} will contain after the merge.${t&&t.withMain?' This result was checked that way.':''}</div>
+    ${t&&t.status!=='running'&&t.out?`<pre class="tout">${esc(t.out)}</pre>`:t?.status==='running'?'<div class="bar-run"><i></i></div>':''}
+    <div class="req"><button class="ok" data-tt="run_tests" ${can?'':'disabled'} title="${can?'':'Wait until the agent finishes and everything is committed'}">${t?'Run again':'Run tests'}</button>${tools}</div></div>`}
+
 function changesHtml(){
   const d=CH[PANEL];if(!d)return '<div class="note">Loading changes…</div>';
   if(d.error)return `<div class="note">${esc(d.error)}</div>`;
@@ -1332,6 +1390,7 @@ function changesHtml(){
   const ag=agentOf(PANEL),rcs=ag?.review?.status==='done'?ag.review.comments:[];
   if(d.conflicts?.length){const busy=ag&&(ag.status==='running'||ag.status==='waiting');
     h+=`<div class="ask" style="border-color:var(--danger);background:var(--no-bg)"><b>Would conflict with ${esc(S.main)}</b> in <code>${d.conflicts.map(esc).join(', ')}</code>. Other work merged since this branch started changed the same lines, so merging now would fail.<div class="req"><button class="ok" data-fix="1" ${busy?'disabled':''}>Ask ${esc(agentLabel(ag?.h))} to fix it</button></div></div>`}
+  if(PANEL!==PM)h+=checkHtml(d,ag);
   if(ag&&PANEL!==PM)h+=reviewHtml(ag,d);
   h+=d.files.length?d.files.map(f=>{const key=PANEL+'|'+f.file,open=EXP.has(key),i=f.file.lastIndexOf('/');
     return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file],f.file,rcs):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
@@ -1348,7 +1407,7 @@ function renderPanel(){
   p.hidden=false;
   const H=HARNESS[a.h]||{c:'#444',l:'?'},d=CH[PANEL];
   $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${isPm?'PM — your project manager':esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${isPm&&a.status==='done'?'Ready':STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${!isPm&&S.pm?'<button id="ptopm">← PM</button>':''}${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}${a.status==='idle'&&!isPm?'<button id="presume" class="ok">Resume</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
-    ${isPm?`<div class="ptask">${PM_INTRO}</div>${teamStrip()}`:`<div class="ptask">“${esc(a.prompt)}”</div>
+    ${isPm?`${teamStrip()}`:`<div class="ptask">“${esc(a.prompt)}”</div>
     <div class="tabs"><button class="${TAB==='chat'?'on':''}" data-tab="chat">Conversation</button><button class="${TAB==='changes'?'on':''}" data-tab="changes">Changes${d&&!d.error?' · '+d.files.length:''}</button></div>`}`;
   $('#pclose').onclick=closePanel;
   const tp=$('#ptopm');if(tp)tp.onclick=()=>{PANEL=null;openPanel(PM)};
@@ -1367,6 +1426,8 @@ function renderPanel(){
     if(k==='dismiss')m.dismiss=true;else m.task=k==='all'?'all':b.dataset.t;send(m)});
   pb.querySelectorAll('[data-act]').forEach(b=>{b.onclick=()=>{const k=b.dataset.act;
     send({type:'pm_act',entry:+b.dataset.e,block:+b.dataset.b,idx:k==='all'?'all':+b.dataset.i,skip:k==='skip'||undefined})}});
+  pb.querySelectorAll('[data-tt]').forEach(b=>b.onclick=()=>send({type:b.dataset.tt,branch:PANEL}));
+  pb.querySelectorAll('[data-al]').forEach(b=>b.onclick=()=>{const[br,id]=b.dataset.al.split('|');send({type:'allow_cmd',branch:br,id})});
   pb.querySelectorAll('[data-rv]').forEach(b=>b.onclick=()=>{const k=b.dataset.rv;
     if(k==='ask')send({type:'review',branch:PANEL,reviewer:$('#rvSel')?.value});
     else if(k==='send')send({type:'review_send',branch:PANEL});
@@ -1382,13 +1443,14 @@ function renderPanel(){
   const pf=$('#pf');
   if(TAB==='changes'&&d&&!d.error){
     const g=d.gate;
-    pf.innerHTML=`<span class="${g.ok?'okc':'warn'}">${g.ok?'Ready to merge into '+esc(S.main):esc(g.reason)}</span><button class="ok" id="mergeBtn" ${g.ok?'':'disabled'} title="${g.ok?'git merge --no-ff '+esc(PANEL):esc(g.reason)}">Merge into ${esc(S.main)}</button>`;
+    const qd=agentOf(PANEL)?.queued;
+    pf.innerHTML=`<span class="${g.ok||qd?'okc':'warn'}">${qd?'⏳ Merging automatically — '+esc(qd):g.ok?'Ready to merge into '+esc(S.main):esc(g.reason)+' — press Merge and it will be handled for you'}</span><button class="ok" id="mergeBtn" ${qd?'disabled':''} title="${g.ok?'git merge --no-ff '+esc(PANEL):'Works through the blockers by itself, then merges'}">${qd?'Queued':'Merge into '+esc(S.main)}</button>`;
     $('#mergeBtn').onclick=()=>send({type:'merge',branch:PANEL});
   }else pf.innerHTML='';
 
   // composer
   const ci=$('#chatIn'),dead=a.status==='idle'&&!isPm; // a stopped PM simply restarts on the next message
-  $('#composer').style.display=TAB==='chat'?'':'none';
+  $('#composer').style.display=TAB==='chat'?'':'none';renderTpl();
   ci.disabled=dead;$('#chatSend').disabled=dead;
   ci.placeholder=isPm?(wide()?'Tell the PM what you want built…  (Enter to send)':'Tell the PM what you want…'):dead?'This agent is stopped — press Resume to continue it':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
 }
@@ -1401,6 +1463,150 @@ addEventListener('keydown',e=>{if(e.key!=='Escape')return;
   if(document.querySelector('.menu')){document.querySelectorAll('.menu').forEach(m=>m.remove());return}
   if(!$('#legend').hidden){showLegend(false);return}
   if($('#dlg').open||$('#projDlg').open)return;if(PANEL)closePanel()});
+
+// ---------- reliability: what went wrong, in plain words ----------
+function errTitle(a){
+  const k=a?.errKind,e=a?.error&&a.error!=='Stopped'?a.error:'';
+  const wait=a?.retryAt&&a.retryAt>Date.now()?` Retrying in ${Math.ceil((a.retryAt-Date.now())/1000)}s.`:'';
+  if(k==='rate')return 'Rate limit reached.'+(wait||' Press Retry to try again.');
+  if(k==='network')return 'Network problem.'+(wait||' Press Retry to try again.');
+  if(k==='auth')return 'Sign-in problem — check the agent\u2019s key or login, then Retry';
+  return 'Stopped'+(e?' — '+e.slice(0,60):'')}
+
+// ---------- Usage tab: what each harness (Claude, DeepSeek, Gemini) used ----------
+const HCOL={claude:'#d97757',gemini:'#4285f4',deepseek:'#0d9488',pm:'#a21caf',gone:'#8b9097'},HNAME={claude:'Claude',gemini:'Gemini',deepseek:'DeepSeek'};
+const fmtTok=n=>n<1000?String(Math.round(n)):n<1e6?(n/1e3).toFixed(n<1e4?1:0)+'k':(n/1e6).toFixed(2)+'M';
+const fmtDur=ms=>{const s=Math.round(ms/1000);return s<60?s+'s':s<3600?Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s':Math.floor(s/3600)+'h '+String(Math.floor(s%3600/60)).padStart(2,'0')+'m'};
+const pctOf=(n,t)=>t>0?Math.round(n/t*100):0;
+function tokChart(hist){
+  const W=640,H=170,L=46,R=12,T=12,B=26,pts=(hist||[]).filter(p=>p.claude!==undefined);
+  if(pts.length<2)return `<div class="usub">The lines appear after a few agent turns have finished.</div>`;
+  const t0=pts[0].t,t1=pts[pts.length-1].t||t0+1,span=Math.max(1,t1-t0),maxV=Math.max(...pts.map(p=>Math.max(p.claude||0,p.deepseek||0,p.gemini||0)),1)*1.1;
+  const x=t=>L+(t-t0)/span*(W-L-R),y=v=>T+(1-v/maxV)*(H-T-B);
+  const ticks=[0,.5,1].map(f=>{const v=maxV/1.1*f;return `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end" font-size="10" fill="var(--dim)">${fmtTok(v)}</text>`}).join('');
+  const fmt=t=>{const d=new Date(t);return span>864e5?d.toLocaleDateString([], {month:'short',day:'numeric'}):d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})};
+  const lines=['claude','deepseek','gemini'].filter(k=>pts.some(p=>p[k]>0)).map(k=>`<path d="${pts.map((p,i)=>`${i?'L':'M'}${x(p.t).toFixed(1)} ${y(p[k]||0).toFixed(1)}`).join(' ')}" fill="none" stroke="${HCOL[k]}" stroke-width="2.2" stroke-linejoin="round"/><circle cx="${x(t1)}" cy="${y(pts[pts.length-1][k]||0)}" r="3.5" fill="${HCOL[k]}"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Tokens over time">${ticks}${lines}
+    <text x="${L}" y="${H-6}" font-size="10" fill="var(--dim)">${fmt(t0)}</text><text x="${W-R}" y="${H-6}" text-anchor="end" font-size="10" fill="var(--dim)">${fmt(t1)}</text></svg>`}
+function renderUsage(){
+  const u=S.usage||{items:[],hist:[],gone:{}},now=Date.now(),KEYS=['claude','deepseek','gemini'];
+  const H={};KEYS.forEach(k=>H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});
+  for(const i of u.items||[]){const k=i.h==='pm'?'claude':i.h,h=H[k]||(H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});
+    h.tok+=i.tok;h.cached+=i.cached;h.time+=i.busy+(i.since?Math.max(0,now-i.since):0);h.calls+=i.calls;h.turns+=i.turns;
+    if(i.h==='pm')h.pm=i.tok;else h.agents++;if(i.status==='running'||i.status==='waiting')h.working++}
+  for(const [k,g] of Object.entries(u.gone||{})){const h=H[k]||(H[k]={tok:0,cached:0,time:0,calls:0,turns:0,agents:0,working:0,pm:0});h.tok+=g.tok;h.time+=g.busy;h.calls+=g.calls;h.turns+=g.turns;h.agents+=g.agents}
+  const tot=KEYS.reduce((n,k)=>n+H[k].tok,0),totT=KEYS.reduce((n,k)=>n+H[k].time,0),totC=KEYS.reduce((n,k)=>n+H[k].calls,0);
+  const stack=(key,total,fmt)=>total>0?`<div class="stk">${KEYS.filter(k=>H[k][key]>0).map(k=>`<i style="width:${H[k][key]/total*100}%;background:${HCOL[k]}" title="${HNAME[k]} ${fmt(H[k][key])}"></i>`).join('')}</div><div class="lg">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]} ${pctOf(H[k][key],total)}% · ${fmt(H[k][key])}</span>`).join('')}</div>`:'<div class="usub">Nothing yet.</div>';
+  const card=k=>{const h=H[k],used=h.tok>0||h.time>0||h.calls>0;
+    return `<div class="uc"><h4><i style="width:9px;height:9px;border-radius:50%;background:${HCOL[k]};display:inline-block;margin-right:7px"></i>${HNAME[k]}</h4>
+      ${used?`<div class="big">${h.tok>0?pctOf(h.tok,tot)+'%':pctOf(h.time,totT)+'%'}</div><div class="usub">${h.tok>0?'of all tokens':'of all working time'}</div>
+      <div class="ubr2"><span>Tokens</span><b>${h.tok>0?fmtTok(h.tok):'—'}</b><span>Time worked</span><b>${fmtDur(h.time)}</b><span>Actions</span><b>${h.calls}</b><span>Turns</span><b>${h.turns}</b><span>Agents</span><b>${h.agents}${h.pm>0&&k==='claude'?' + PM':''}</b>${h.working?`<span>Working now</span><b>${h.working}</b>`:''}</div>`
+      :`<div class="big" style="color:var(--dim)">—</div><div class="usub">Not used in this project yet.</div>`}</div>`};
+  const rows=[...(u.items||[])].map(i=>({...i,time:i.busy+(i.since?Math.max(0,now-i.since):0)})).sort((a,b)=>b.tok-a.tok||b.time-a.time);
+  const dot=h=>`<i style="width:9px;height:9px;border-radius:50%;background:${HCOL[h]||'#888'};display:inline-block;margin-right:6px"></i>`;
+  $('#vUsage').innerHTML=`<div class="shd"><b style="font:600 22px var(--serif)">Usage — ${esc(S.repo)}</b></div>
+    <div class="ug">${KEYS.map(card).join('')}</div>
+    <div class="ug">
+      <div class="uc"><h4>Share of tokens</h4>${stack('tok',tot,fmtTok)}</div>
+      <div class="uc"><h4>Share of time worked</h4>${stack('time',totT,fmtDur)}</div>
+      <div class="uc wide"><h4>Tokens over time, by harness</h4>${tokChart(u.hist||[])}<div class="lg" style="margin-top:6px">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]}</span>`).join('')}</div></div>
+      <div class="uc wide"><h4>By agent</h4>${rows.length?`<div style="overflow:auto"><table class="utb"><thead><tr><th>Agent</th><th>Harness</th><th>Status</th><th>Tokens</th><th>Turns</th><th>Actions</th><th>Time</th></tr></thead><tbody>
+        ${rows.map(i=>`<tr><td>${dot(i.h)}<code>${esc(i.name)}</code></td><td>${HNAME[i.h==='pm'?'claude':i.h]}${i.h==='pm'?' (PM)':''}</td><td>${i.status==='running'?'working':i.status==='waiting'?'needs you':i.status==='idle'?'stopped':'done'}</td><td>${i.tok>0?fmtTok(i.tok):'—'}</td><td>${i.turns}</td><td>${i.calls}</td><td>${fmtDur(i.time)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="usub">No agents yet.</div>'}</div>
+    </div>`;
+}
+setInterval(()=>{if(VIEW==='usage'&&S&&!$('#vUsage').hidden&&!document.hidden)renderUsage()},5000); // keeps the running agents' time ticking
+
+// ---------- PM templates ----------
+const TEMPLATES=[
+  ['Bug fix','Fix this bug: <describe what goes wrong and how to reproduce it>. First find the cause and tell me what it is. Keep the fix small, add a test if the project has tests, and don\u2019t change unrelated code.'],
+  ['Feature','Add this feature: <describe it from the user\u2019s point of view>. Start with the smallest version that works end to end, list the files you expect to change, and tell me what you left out.'],
+  ['Refactor','Refactor <area or file> without changing behaviour. Explain the goal in one sentence, keep each task small enough to review quickly, and make sure nothing that works today breaks.'],
+  ['Review the code','Read the project and tell me the three most valuable improvements (bugs, risks or missing tests), with the files involved. Don\u2019t change anything yet.']];
+function renderTpl(){const t=$('#tpl');if(!t)return;
+  const show=PANEL===PM&&!($('#chatIn').value||'').trim()&&TAB==='chat';t.hidden=!show;
+  if(show&&!t.dataset.on){t.dataset.on=1;t.innerHTML='<span class="hint" style="align-self:center">Start from:</span>'+TEMPLATES.map((x,i)=>`<button data-t="${i}">${esc(x[0])}</button>`).join('');
+    t.onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;const ci=$('#chatIn');ci.value=TEMPLATES[+b.dataset.t][1];ci.focus();const m=ci.value.indexOf('<');if(m>=0)ci.setSelectionRange(m,ci.value.indexOf('>',m)+1);renderTpl()}}}
+$('#chatIn').addEventListener('input',renderTpl);
+
+// ---------- desktop notifications ----------
+const notifyOn=()=>{try{return localStorage.getItem('ag-notify')!=='0'}catch{return true}};
+function askNotify(){try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission()}catch{}}
+addEventListener('click',askNotify,{once:true});
+// Called for every state update of any project: tell the boss about new approvals, finished work and failures when the window is in the background.
+function notifyDiff(pid,old,nw){
+  try{
+    if(!old||!nw||!notifyOn()||!('Notification' in window)||Notification.permission!=='granted')return;
+    if(document.hasFocus()&&!document.hidden)return;
+    const was=new Map((old.worktrees||[]).map(w=>[w.br,w.agent?.status])),msgs=[];
+    for(const w of nw.worktrees||[]){const s=w.agent?.status,p=was.get(w.br);if(!w.agent||p===undefined)continue;
+      if(s==='waiting'&&p!=='waiting')msgs.push(`${w.br} needs your approval`);
+      else if(s==='done'&&p!=='done')msgs.push(`${w.br} finished`);
+      else if(s==='idle'&&p!=='idle'&&w.agent.error&&w.agent.error!=='Stopped')msgs.push(`${w.br} stopped with an error`)}
+    const dn=needCount(nw)-needCount(old);if(!msgs.length&&dn>0)msgs.push(`${dn} new thing${dn>1?'s':''} need${dn>1?'':'s'} your approval`);
+    if(!msgs.length)return;
+    const n=new Notification(PROJ[pid]?.name||'Agent Hub',{body:msgs.slice(0,3).join('\n')+(msgs.length>3?`\n…and ${msgs.length-3} more`:''),tag:'ag-'+pid});
+    n.onclick=()=>{try{window.focus()}catch{}if(PROJ[pid])selectProject(pid);n.close()}
+  }catch{}}
+let SETUP=null;
+const fmtK=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n);
+
+// ---------- settings: automation and cleanup ----------
+function setHtml(){
+  const st=S.settings||{};
+  const stale=S.stale||[];
+  return `<div class="shd"><b>Settings — ${esc(S.repo)}</b><button id="setX" title="Close">×</button></div>
+    <div class="srow" style="border-top:0"><span><b>Usage</b><small><a href="#" id="setUse">See what each agent used</a> — tokens, time and share of work.</small></span></div>
+    <div class="srow"><span><b>Resume interrupted work</b><small>After the app restarts, agents that were working pick their task up again.</small></span><input type="checkbox" id="setRes" ${st.autoResume!==false?'checked':''}></div>
+    <div class="srow"><span><b>Auto-merge small, approved changes</b><small>Only when a reviewer approved it, no issues are open, there are no conflicts and it touches 6 files / 250 lines at most. Off by default.</small></span><input type="checkbox" id="setAuto" ${st.autoMerge?'checked':''}></div>
+    <div class="srow"><span><b>Autopilot</b><small>When an agent finishes, the app tests its work together with ${esc(S.main)}, sends review issues and failures back to the agent, resolves conflicts, merges dependencies first, and merges by itself when everything passes. You only get involved if it gets stuck. Every merge can be undone from the Board.</small></span><input type="checkbox" id="setAP" ${st.autopilot!==false?'checked':''}></div>
+    <div class="srow"><span><b>Let agents fix failures themselves</b><small>When tests fail or a review finds issues, the agent is sent the details to investigate and fix on its own (up to 2 tries), and the PM is told if it still fails. Turn off to handle failures yourself.</small></span><input type="checkbox" id="setFix" ${st.autoFix!==false?'checked':''}></div>
+    <div class="srow"><span><b>Desktop notifications</b><small>A notification when an agent needs you, finishes or fails while this window is in the background.</small></span><input type="checkbox" id="setNot" ${notifyOn()?'checked':''}></div>
+    <div class="srow"><span><b>Test command</b><small>For example <code>npm test</code> or <code>node --test</code>. When set, a branch can only be merged after this passes on its latest commit. Leave empty for no test gate.</small></span><input type="text" id="setTest" value="${esc(st.testCmd||'')}" placeholder="npm test" spellcheck="false"></div>
+    <div class="srow"><span><b>Token budget</b><small>Stops every agent and refuses new work once this project has used this many thousand tokens (used so far: ${fmtK((S.usage&&S.usage.total)||0)}). 0 means no limit.</small></span><input type="number" id="setBud" min="0" step="50" value="${Math.round((st.budget||0)/1000)}"> <small>k tokens</small></div>
+    <div class="srow"><span><b>Always-allowed commands</b><small>Commands you chose to stop being asked about in this project.</small>${(st.allow||[]).length?`<ul class="sup">${st.allow.map((c,i)=>`<li><span><code>${esc(c)}</code></span><button data-unallow="${i}">Remove</button></li>`).join('')}</ul>`:'<small>None yet. Use “Always allow this command” on a permission request.</small>'}</span></div>
+    <div class="srow"><span><b>Setup check</b><small>Is everything installed and signed in?</small>${SETUP?SETUP.map(x=>`<div class="chk"><b style="color:${x.ok?'var(--ok,#3fb950)':'var(--wait,#d29922)'}">${x.ok?'✓':'!'}</b><span>${esc(x.label)} — ${esc(x.detail)}${x.fix?`<small>${esc(x.fix)}</small>`:''}</span></div>`).join(''):'<small>Not checked yet.</small>'}</span><button id="setChk">${SETUP?'Check again':'Check now'}</button></div>
+    <div class="srow"><span><b>Clean up merged work</b><small>${stale.length?`Remove the finished branches and worktrees of: ${stale.map(esc).join(', ')}`:'Nothing left over from merged tasks.'}</small></span><button id="setClean" ${stale.length?'':'disabled'}>Clean up${stale.length?` (${stale.length})`:''}</button></div>`}
+function openSettings(){if(!S)return;const d=$('#setDlg');$('#setBody').innerHTML=setHtml();if(!d.open)d.showModal();wireSettings()}
+function wireSettings(){
+  $('#setX').onclick=()=>$('#setDlg').close();
+  $('#setUse').onclick=e=>{e.preventDefault();$('#setDlg').close();setView('usage')};
+  $('#setRes').onchange=e=>send({type:'set_setting',key:'autoResume',value:e.target.checked});
+  $('#setAuto').onchange=e=>{if(e.target.checked&&!confirm('Merge small changes into '+S.main+' automatically once a reviewer approves them?\n\nYou can turn this off any time.')){e.target.checked=false;return}send({type:'set_setting',key:'autoMerge',value:e.target.checked})};
+  $('#setAP').onchange=e=>{if(e.target.checked&&!confirm('Turn on Autopilot?\n\nFinished work that passes its checks is merged into '+S.main+' automatically. You can undo any merge from the Board.')){e.target.checked=false;return}send({type:'set_setting',key:'autopilot',value:e.target.checked})};
+  $('#setFix').onchange=e=>send({type:'set_setting',key:'autoFix',value:e.target.checked});
+  $('#setNot').onchange=e=>{try{localStorage.setItem('ag-notify',e.target.checked?'1':'0')}catch{}if(e.target.checked)askNotify()};
+  $('#setTest').onchange=e=>send({type:'set_setting',key:'testCmd',value:e.target.value});
+  $('#setBud').onchange=e=>send({type:'set_setting',key:'budget',value:Math.max(0,Number(e.target.value)||0)*1000});
+  $('#setBody').querySelectorAll('[data-unallow]').forEach(b=>b.onclick=()=>send({type:'set_setting',key:'allowDel',value:(S.settings.allow||[])[+b.dataset.unallow]}));
+  $('#setChk').onclick=e=>{e.target.textContent='Checking…';e.target.disabled=true;send({type:'hub_check'})};
+  $('#setClean').onclick=()=>{if(confirm('Remove the branches and worktrees of work that is already merged?\n\nTheir changes stay in '+S.main+'.'))send({type:'cleanup_merged'})}}
+$('#setBtn').onclick=openSettings;
+$('#setDlg').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.close()});
+
+// ---------- search: commits and chats ----------
+function findHits(q){
+  q=q.trim().toLowerCase();if(q.length<2||!S)return [];
+  const out=[];
+  for(const c of S.commits){if(`${c.msg} ${c.author} ${c.id} ${c.br}`.toLowerCase().includes(q))out.push({g:'Commits',t:c.msg,s:`${c.id} · ${c.br} · ${c.author} · ${c.when}`,br:c.br===S.main?null:c.br})
+    if(out.length>40)break}
+  const chat=(name,log,br)=>{for(const l of log||[]){if(!l.text||l.kind==='tool')continue;const i=l.text.toLowerCase().indexOf(q);if(i<0)continue;
+    out.push({g:'Chats',t:(i>30?'…':'')+l.text.slice(Math.max(0,i-30),i+90).replace(/\s+/g,' '),s:name+' · '+({user:'you',text:'agent',ask:'permission',note:'note'}[l.kind]||l.kind),br});if(out.filter(x=>x.g==='Chats').length>40)return}};
+  if(S.pm)chat('PM',S.pm.log,PM);
+  for(const w of S.worktrees)if(w.agent)chat(w.br,w.agent.log,w.br);
+  return out}
+function showFind(){const d=$('#findDlg');if(!d.open)d.showModal();$('#findIn').focus();$('#findIn').select();drawFind()}
+function drawFind(){const hits=findHits($('#findIn').value),o=$('#findOut');
+  if(!$('#findIn').value.trim()){o.innerHTML='<div class="hint" style="padding:6px 4px">Type at least 2 letters. Searches commit messages, authors, branch names and every chat.</div>';return}
+  if(!hits.length){o.innerHTML='<div class="hint" style="padding:6px 4px">No matches.</div>';return}
+  let g='';o.innerHTML=hits.map((h,i)=>(h.g!==g?`<div class="gh">${g=h.g}</div>`:'')+`<button class="hit" data-i="${i}"><b>${esc(h.t)}</b><small>${esc(h.s)}</small></button>`).join('');
+  o.onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const h=hits[+b.dataset.i];$('#findDlg').close();
+    if(h.br&&(h.br===PM||S.worktrees.some(w=>w.br===h.br))){PANEL=null;openPanel(h.br)}else setView('history')}}
+$('#findIn').addEventListener('input',drawFind);
+$('#searchBtn').onclick=showFind;
+$('#findDlg').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.close()});
+addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();showFind()}});
+// keep the open Settings dialog live (cost changes while agents work)
+setInterval(()=>{if($('#setDlg').open&&S&&!document.activeElement?.closest('#setDlg'))$('#setBody').innerHTML=setHtml(),wireSettings()},3000);
 
 // ---------- legend: what every symbol means ----------
 function agentIcon(st,letter,color){

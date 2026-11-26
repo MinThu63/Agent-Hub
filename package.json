@@ -5,7 +5,7 @@
   "main": "main.mjs",
   "scripts": {
     "start": "node hub.mjs",
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "app": "electron .",
     "dist": "electron-builder --win nsis"
   },
@@ -30,6 +30,7 @@
       "main.mjs",
       "hub.mjs",
       "server.mjs",
+      "lib.mjs",
       "index.html",
       "package.json",
       "node_modules/**/*",

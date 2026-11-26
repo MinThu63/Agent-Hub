@@ -11,6 +11,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { ensureSandbox, sandboxStatus } from './core/sandbox.mjs';
 import { isSelfRepo, buildRelease, listReleases } from './core/release.mjs';
+import { startRemote, tailscaleIp, newToken, hashToken } from './core/remote.mjs';
+import { appCsp } from './lib.mjs';
 
 if (typeof process.send !== 'function') { console.error('Agent Hub runs inside the desktop app. Start it with: npm start'); process.exit(1); }
 // The app may send messages before the saved projects are loaded; hold them until then.
@@ -198,6 +200,14 @@ async function onAppMessage(m) {
       for (const pr of projects.values()) toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken });
       return;
     }
+    if (m.type === 'hub_remote_status') { broadcast(await remoteInfo()); return; }
+    if (m.type === 'hub_remote_enable' || m.type === 'hub_remote_rotate') { // a new pairing link (an old one stops working)
+      const token = newToken(); remoteCfg = { ...remoteCfg, enabled: true, tokenHash: hashToken(token) }; saveRemote();
+      try { await restartRemote(); remoteLog({ kind: m.type === 'hub_remote_rotate' ? 'remote_new_link' : 'remote_on' }); broadcast({ ...(await remoteInfo()), link: `http://${remoteIp}:${remoteCfg.port}/#t=${token}` }); }
+      catch (e) { remoteCfg.enabled = false; saveRemote(); broadcast({ ...(await remoteInfo()), error: e.message }); }
+      return;
+    }
+    if (m.type === 'hub_remote_disable') { remoteCfg = { ...remoteCfg, enabled: false, tokenHash: '' }; saveRemote(); await stopRemote(); remoteLog({ kind: 'remote_off' }); broadcast(await remoteInfo()); return; }
     if (m.type === 'hub_crash') { crash(m.where || 'app', m.text || ''); return; }
     if (m.type === 'hub_releases') { broadcast(releaseInfo()); return; }
     if (m.type === 'hub_release_build') { // build a release from Agent Hub's own project (the dev copy)
@@ -232,6 +242,41 @@ async function onAppMessage(m) {
   } catch (e) { broadcast({ type: 'toast', msg: e.message, error: true }); }
 }
 
+// ---------- remote access (phone, over Tailscale only; see core/remote.mjs) ----------
+const REMOTE_FILE = path.join(STORE_DIR, 'remote.json');
+let remoteCfg = (() => { try { return { port: 47800, ...JSON.parse(fs.readFileSync(REMOTE_FILE, 'utf8')) }; } catch { return { enabled: false, tokenHash: '', port: 47800 }; } })();
+let remoteSrv = null, remoteIp = '';
+const saveRemote = () => { fs.mkdirSync(STORE_DIR, { recursive: true }); fs.writeFileSync(REMOTE_FILE, JSON.stringify(remoteCfg)); };
+const remoteLog = e => { try { fs.appendFileSync(path.join(STORE_DIR, 'remote-audit.jsonl'), JSON.stringify({ t: Date.now(), ...e }) + '\n'); } catch {} };
+const REMOTE_PAGE = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'remote.html'), 'utf8');
+const REMOTE_CSP = appCsp(REMOTE_PAGE).replace("connect-src 'none'", "connect-src 'self'");
+async function stopRemote() { if (remoteSrv) { await new Promise(r => remoteSrv.close(() => r())); remoteSrv.closeAllConnections?.(); remoteSrv = null; } }
+async function restartRemote() {
+  await stopRemote();
+  if (!remoteCfg.enabled || !remoteCfg.tokenHash) return;
+  remoteIp = process.env.AGENT_HUB_REMOTE_TEST_BIND || await tailscaleIp(); // the test override binds to 127.0.0.1
+  if (!remoteIp) throw new Error('Tailscale is not running or not signed in on this computer. Start Tailscale, then try again.');
+  remoteSrv = await startRemote({ ip: remoteIp, port: remoteCfg.port, tokenHash: remoteCfg.tokenHash, page: REMOTE_PAGE, csp: REMOTE_CSP, getState: remoteState, act: remoteAct, log: remoteLog });
+}
+async function remoteInfo() { return { type: 'remote', enabled: !!remoteCfg.enabled && !!remoteSrv, ip: remoteIp || await tailscaleIp(), port: remoteCfg.port, tailscale: !!(remoteIp || await tailscaleIp()) }; }
+// What the phone sees: a summary only (no code, no diffs, no file contents).
+function remoteState() {
+  let limit = 0;
+  const list = [...projects.values()].map(p => {
+    const st = p.state || {}; if (st.plan?.status === 'rejected') limit = Math.max(limit, st.plan.resetsAt || 0);
+    const pmLog = st.pm?.log || [];
+    return { id: p.id, name: p.name, online: p.status === 'online', sensitive: st.settings?.level === 'sensitive',
+      agents: (st.worktrees || []).filter(w => w.agent).map(w => ({ branch: w.br, status: w.agent.status, task: String(w.agent.task || '').slice(0, 140), req: w.agent.req ? { id: w.agent.req.id, text: String(w.agent.req.text || '').slice(0, 300) } : null })),
+      pm: { status: st.pm ? ({ running: 'thinking…', paused: 'paused' }[st.pm.status] || 'ready') : 'not started', last: pmLog.filter(e => e.kind === 'text' && e.text).slice(-3).map(e => String(e.text).slice(0, 400)) },
+      proposals: pmLog.reduce((n, e) => n + (e.blocks || []).reduce((k, b) => k + (b.type === 'plan' && !b.dismissed ? b.tasks.filter(t => t.state === 'todo' && !t.approved).length : b.type === 'actions' ? b.items.filter(i => i.status === 'proposed').length : 0), 0), 0) };
+  });
+  return { projects: list, limit };
+}
+function remoteAct(projectId, msg) {
+  if (msg.type === 'hub_stop_all') { for (const pr of projects.values()) toChild(pr, { type: 'stop_all', by: 'remote' }); return; }
+  const pr = projects.get(projectId); if (pr) toChild(pr, msg);
+}
+
 // ---------- releases and crash reports (self-improvement) ----------
 const releaseInfo = () => ({ type: 'releases', current: process.env.AGENT_HUB_VERSION || '', list: listReleases(RELEASES).map(r => ({ version: r.version, commit: r.commit, builtAt: r.builtAt, good: r.good })), building: releasing,
   self: [...projects.values()].filter(p => isSelfRepo(p.path)).map(p => p.id) });
@@ -259,6 +304,7 @@ for (const s of [...saved, ...repoArgs.map(p => ({ path: p }))]) {
     const id = idOf(path.resolve(s.path)); if (!projects.has(id)) projects.set(id, { id, path: path.resolve(s.path), name: s.name || path.basename(s.path), status: 'offline', error: e.message, restarts: 99 });
   }
 }
+if (remoteCfg.enabled) restartRemote().catch(e => console.error('remote access:', e.message)); // was on before: back on (Tailscale only)
 hubReady = true;
 broadcast({ type: 'projects', list: [...projects.values()].map(summary) });
 for (const m of early.splice(0)) onAppMessage(m);

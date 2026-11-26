@@ -46,12 +46,17 @@ Several AI agents on one repo means:
 | **Parallel agents** | Claude agents, each isolated on its own branch and worktree |
 | **PM agent** | Plans the work, briefs workers, proposes merges |
 | **Live git graph** | Commits appear in real time |
-| **Permission gate** | Approve or deny risky tool calls |
-| **Reviewer role** | A second agent reviews a branch; open issues block the merge |
-| **Merge gate** | Conflicts detected before merging |
-| **Multi-project** | One window, one isolated server per repo |
-| **3D views** | Command, Board, Projects constellation |
-| **Desktop app** | Windows installer; agents persist across restarts; no network port is opened |
+| **Reliable states** | Working, needs you, finished, stopped, paused; every change in an append-only log; tasks kept on disk |
+| **Claude usage limit** | Pauses every agent cleanly and resumes when your plan resets; plan usage in the top bar |
+| **Permission gate** | Approve or deny risky tool calls; QA workers may only touch tests |
+| **Sandbox** | Optional Docker sandbox: each agent sees only its folder and can reach nothing but Claude |
+| **Sensitivity levels** | Sensitive projects: sandbox always, every command asks, nothing merges or pushes by itself |
+| **Merge gate (code)** | Conflicts, tests, reviews, secrets in the diff and risky changes — only the app merges, never an agent |
+| **Budgets and Stop all** | Per-task time/token/turn budgets; one button stops every agent everywhere |
+| **Studio** | The team as a 3D office: desks, meetings, raised hands, paused agents asleep |
+| **Self-improvement** | Agent Hub works on its own repo; releases are tested and health-checked; bad versions roll back |
+| **Remote control** | Optional phone page over Tailscale only; sensitive projects are view-only |
+| **Desktop app** | Windows installer; no network port opened unless you turn on remote access |
 
 ## Architecture
 
@@ -102,7 +107,11 @@ npm start          # opens the desktop app
 npm test           # unit and no-open-ports tests
 ```
 
-**Windows installer:** `npm run dist`
+**Windows installer:** `npm run dist` (or Settings → Releases in Agent Hub's own project)
+
+**Optional — sandbox:** install Docker Desktop (WSL2), then in Settings → Sandbox press *Prepare sandbox* and paste a token from `claude setup-token` (stored encrypted by Windows). If Docker Desktop crashes on start with an error about `dockerInference`, turn off *Docker Model Runner* in its settings.
+
+**Optional — remote control:** install Tailscale on this computer and your phone (same account), then Settings → Remote access → *Turn on* and open the pairing link on the phone.
 
 ## Screenshots
 

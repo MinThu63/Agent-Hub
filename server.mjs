@@ -1293,7 +1293,8 @@ async function action(msg) {
     }
     case 'start': return startAgent(String(msg.branch || '').trim(), String(msg.prompt || '').trim(), msg.from, { role: msg.role, model: msg.model });
     case 'resolve': { const f = pending.get(msg.id); if (f) { const ag = [...agents.values()].find(x => x.req?.id === msg.id); events.add({ kind: 'approval', agent: ag?.branch || '', action: ag?.req?.text || '', allowed: !!msg.allow, by: msg.via || 'desktop' }); f(!!msg.allow); } return; }
-    case 'send': return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
+    case 'send': if (msg.by === 'remote') events.add({ kind: 'remote', action: 'message', to: branch, text: String(msg.text || '').slice(0, 200) });
+      return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
     case 'stop_all': return stopAll(msg.by || 'desktop');
     case 'gate_ack': { // the boss confirms findings on the Changes tab
       const g = await gateFindings(branch); if (!['secrets', 'risky'].includes(msg.what)) throw new Error('Unknown confirmation');
@@ -1302,7 +1303,7 @@ async function action(msg) {
       return notify(msg.what === 'secrets' ? '✓ Confirmed: not a secret' : '✓ Confirmed: risky changes checked');
     }
     case 'audit': return out({ type: 'audit', items: events.tail(Math.min(2000, Number(msg.n) || 500)) });
-    case 'stop': (branch === '@pm' ? pm : agents.get(branch))?.ctl.abort(); return;
+    case 'stop': { const t = branch === '@pm' ? pm : agents.get(branch); if (t) { if (msg.by === 'remote') t.stopWhy = 'Stopped from the phone'; events.add({ kind: 'stop', agent: branch, by: msg.by || 'desktop' }); t.ctl.abort(); } return; }
     case 'resume': return resumeAgent(branch, msg.text);
     case 'review_fixed': return reviewComments(branch, 'fixed', msg.ids ?? 'all');
     case 'review': return startReview(branch, msg.reviewer);

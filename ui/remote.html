@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Hub — remote</title>
+<style>
+  :root{--bg:#f6f1e7;--card:#fffaf0;--ink:#2a2620;--dim:#7a6f5a;--line:#e2d8c4;--run:#1d4ed8;--wait:#d97706;--done:#15803d;--idle:#8b8b8b;--pause:#7c3aed;--pm:#a21caf;--danger:#b91c1c}
+  @media (prefers-color-scheme:dark){:root{--bg:#1d1f23;--card:#26292e;--ink:#e8e6e1;--dim:#9aa0a6;--line:#363a40;--run:#60a5fa;--wait:#f59e0b;--done:#4ade80;--idle:#6b7280;--pause:#a78bfa;--pm:#c06ad8;--danger:#f87171}}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+  header{position:sticky;top:0;background:var(--bg);padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;z-index:2}
+  header b{font:600 18px Georgia,serif;flex:1}.dot{width:8px;height:8px;border-radius:50%;background:var(--done);display:inline-block}.dot.off{background:var(--danger)}
+  main{padding:12px 12px 80px}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:12px}
+  h2{margin:0 0 6px;font-size:16px;display:flex;gap:6px;align-items:center}.tag{font-size:11px;padding:1px 7px;border:1px solid var(--line);border-radius:99px;color:var(--dim);font-weight:500}
+  .ag{display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line)}.ag:first-of-type{border-top:0}.ag i{flex:none;width:10px;height:10px;border-radius:50%;margin-top:5px}
+  .ag div{flex:1;min-width:0}.ag small{display:block;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ask{background:color-mix(in srgb,var(--wait) 12%,transparent);border:1px solid var(--wait);border-radius:10px;padding:8px;margin:6px 0}
+  .ask code{display:block;white-space:pre-wrap;word-break:break-word;font-size:13px;margin:4px 0 8px}
+  button{font:inherit;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}button.ok{border-color:var(--done);color:var(--done)}button.no,button.stop{border-color:var(--danger);color:var(--danger)}
+  .row{display:flex;gap:8px;flex-wrap:wrap}.pmlog{font-size:13px;color:var(--dim);margin:6px 0;max-height:160px;overflow:auto}.pmlog p{margin:4px 0}
+  form{display:flex;gap:6px;margin-top:6px}input{flex:1;min-width:0;font:inherit;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+  .note{color:var(--dim);font-size:13px}.err{color:var(--danger)}#toast{position:fixed;left:12px;right:12px;bottom:14px;background:var(--ink);color:var(--bg);padding:10px 12px;border-radius:10px;display:none}
+  footer{position:fixed;bottom:0;left:0;right:0;padding:10px 12px;background:var(--bg);border-top:1px solid var(--line)}footer button{width:100%}
+</style>
+</head>
+<body>
+<header><b>Agent Hub</b><span class="dot off" id="live"></span><span class="note" id="lim"></span></header>
+<main id="main"><div class="card note">Connecting…</div></main>
+<footer><button class="stop" id="stopAll">Stop all agents</button></footer>
+<div id="toast"></div>
+<script>
+(function(){
+  // The pairing token arrives in the link's #fragment (never sent to the server in the URL); it is kept on this device.
+  var h=location.hash.match(/t=([\w-]+)/);if(h){try{localStorage.setItem('ah-token',h[1])}catch(e){}history.replaceState(null,'',location.pathname)}
+  var tok='';try{tok=localStorage.getItem('ah-token')||''}catch(e){}
+  var $=function(s){return document.querySelector(s)};
+  var esc=function(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})};
+  var COL={running:'var(--run)',waiting:'var(--wait)',done:'var(--done)',idle:'var(--idle)',paused:'var(--pause)'};
+  var TXT={running:'working',waiting:'needs you',done:'finished',idle:'stopped',paused:'paused'};
+  var toastT=0;function toast(m){var t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastT);toastT=setTimeout(function(){t.style.display='none'},3500)}
+  function api(path,body){return fetch('/api/'+path,{method:body?'POST':'GET',headers:Object.assign({authorization:'Bearer '+tok},body?{'content-type':'application/json'}:{}),body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.status);return j})})}
+  var drafts={};
+  function render(s){
+    var lim=s.limit?('⏸ Claude limit · resumes '+new Date(s.limit).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})):'';$('#lim').textContent=lim;
+    var m=$('#main');document.querySelectorAll('input[data-pm]').forEach(function(i){drafts[i.dataset.pm]=i.value});
+    if(!s.projects.length){m.innerHTML='<div class="card note">No projects yet.</div>';return}
+    m.innerHTML=s.projects.map(function(p){
+      var ags=p.agents.map(function(a){return '<div class="ag"><i style="background:'+(COL[a.status]||'var(--idle)')+'"></i><div><b>'+esc(a.branch)+'</b> <span class="note">'+esc(TXT[a.status]||a.status)+'</span><small>'+esc(a.task)+'</small>'
+        +(a.req?'<div class="ask">wants to:<code>'+esc(a.req.text)+'</code>'+(p.sensitive?'<span class="note">Sensitive project — answer on the desktop.</span>':'<div class="row"><button class="ok" data-p="'+p.id+'" data-r="'+esc(a.req.id)+'" data-a="1">Allow</button><button class="no" data-p="'+p.id+'" data-r="'+esc(a.req.id)+'" data-a="0">Deny</button></div>')+'</div>':'')
+        +((a.status==='running'||a.status==='waiting')?'<div class="row" style="margin-top:4px"><button class="stop" data-p="'+p.id+'" data-stop="'+esc(a.branch)+'">Stop</button></div>':'')+'</div></div>'}).join('');
+      var pmlog=(p.pm.last||[]).map(function(t){return '<p>'+esc(t)+'</p>'}).join('');
+      return '<div class="card"><h2>'+(p.sensitive?'🔒 ':'')+esc(p.name)+(p.online?'':' <span class="tag">offline</span>')+(p.proposals?' <span class="tag">'+p.proposals+' proposal(s) — approve on the desktop</span>':'')+'</h2>'
+        +(ags||'<div class="note">No agents.</div>')
+        +'<div class="pmlog"><b>PM</b> <span class="note">'+esc(p.pm.status)+'</span>'+pmlog+'</div>'
+        +(p.sensitive?'<div class="note">Sensitive project: view only from the phone.</div>':'<form data-p="'+p.id+'"><input data-pm="'+p.id+'" placeholder="Tell the PM…" autocomplete="off"><button>Send</button></form>')+'</div>'}).join('');
+    document.querySelectorAll('input[data-pm]').forEach(function(i){if(drafts[i.dataset.pm])i.value=drafts[i.dataset.pm]});
+  }
+  function act(body,ok){api('act',body).then(function(){toast(ok);tick()}).catch(function(e){toast(e.message)})}
+  document.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
+    if(b.dataset.r)act({type:'resolve',project:b.dataset.p,id:b.dataset.r,allow:b.dataset.a==='1'},b.dataset.a==='1'?'Allowed':'Denied');
+    else if(b.dataset.stop){if(confirm('Stop '+b.dataset.stop+'? Its work is kept.'))act({type:'stop',project:b.dataset.p,branch:b.dataset.stop},'Stopped')}
+    else if(b.id==='stopAll'){if(confirm('Stop every agent in every project? Their work is kept.'))act({type:'stop_all'},'Stopped everything')}});
+  document.addEventListener('submit',function(e){e.preventDefault();var f=e.target,i=f.querySelector('input'),t=i.value.trim();if(!t)return;
+    act({type:'pm',project:f.dataset.p,text:t},'Sent to the PM');i.value='';drafts[f.dataset.p]=''});
+  // Redraw only when something changed, so a tap is never lost to a refresh in the middle of it.
+  var busy=false,last='';function tick(){if(busy||document.hidden)return;busy=true;
+    api('state').then(function(s){$('#live').className='dot';var j=JSON.stringify(s);if(j!==last){last=j;render(s)}}).catch(function(e){$('#live').className='dot off';$('#main').innerHTML='<div class="card err">'+esc(e.message)+'</div>'}).then(function(){busy=false})}
+  if(!tok){$('#main').innerHTML='<div class="card err">This device is not paired. In Agent Hub on your computer, open Settings → Remote access and open the pairing link on this device.</div>'}
+  else{tick();setInterval(tick,3000);document.addEventListener('visibilitychange',tick)}
+})();
+</script>
+</body>
+</html>

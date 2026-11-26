@@ -56,7 +56,9 @@ export async function buildRelease(repo, releasesDir, progress = () => {}) {
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 
   progress('build', `Building the installer for ${version}…`);
-  const b = await step('npx', ['electron-builder', '--win', 'nsis', `-c.extraMetadata.version=${version}`], repo, {}, 20 * 60 * 1000);
+  // Windows (e.g. antivirus scanning a freshly built file) sometimes refuses a step for a moment: try the build twice.
+  let b = await step('npx', ['electron-builder', '--win', 'nsis', `-c.extraMetadata.version=${version}`], repo, {}, 20 * 60 * 1000);
+  if (b.code) { progress('build', 'Building the installer again (the first try was refused by Windows)…'); await new Promise(r => setTimeout(r, 5000)); b = await step('npx', ['electron-builder', '--win', 'nsis', `-c.extraMetadata.version=${version}`], repo, {}, 20 * 60 * 1000); }
   if (b.code) throw Object.assign(new Error('Building the installer failed.'), { out: b.out.slice(-4000) });
   const built = fs.readdirSync(path.join(repo, 'dist')).filter(f => f.endsWith('.exe') && f.includes(version));
   if (!built.length) throw new Error('The installer was not found after the build.');

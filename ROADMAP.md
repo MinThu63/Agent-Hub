@@ -109,6 +109,15 @@
   agent in every project, empties the merge queue and un-approves tasks not yet started. The Usage tab shows the project's
   append-only activity log (starts, state changes with model and tokens, approvals, confirmations, merges, limits, stops).
   Merging stays code: no agent has any way to merge.
+- Phase 7 — self-improvement: Agent Hub's own repo is the dev copy; the installed app is the stable copy. Settings → Releases (in
+  Agent Hub's own project) builds a release only when the dev copy is clean, the tests pass and the new build starts and passes a
+  health check; installers are kept (newest 5); install or roll back only on your approval. Each start is recorded and a version that
+  fails 3 times rolls back to the newest good one by itself. Crashes (hub, project servers, window errors) are logged and land in
+  Agent Hub's own PM chat so it can propose a fix.
+- Phase 8 — remote control: off by default. When on, a phone page served only on this computer's Tailscale address (encrypted by
+  Tailscale), paired with a one-time link (only its hash is stored), with Host/Origin checks, lockout after repeated wrong tokens and
+  a log of every remote action. From the phone: watch every project, talk to a PM, answer approvals, stop agents, stop all. Sensitive
+  projects are view-only (stopping still works). Merging, settings and installs are never available remotely.
 
 ## Next (agreed plan, in order)
 2. Reliability: agent states + heartbeat in an event log, the task kept on disk, real PM tools instead of JSON in chat, usage-limit
@@ -118,8 +127,9 @@
 5. (done) Sensitivity levels per project (Normal / Sensitive).
 6. (done) Merge gate fully in code (review, tests in the sandbox, secret scan, risky-change flags, human approval when sensitive),
    per-task budgets, stop-everything button, append-only audit log, optional QA role.
-7. Self-improvement: stable and dev copies, promotion only after tests and a health check, automatic rollback.
-8. Remote control (last).
+7. (done) Self-improvement: stable and dev copies, promotion only after tests and a health check, automatic rollback.
+8. (done) Remote control.
+All eight phases are built. Next: whatever real use shows.
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

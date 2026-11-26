@@ -83,7 +83,7 @@
   .hbar h3{font:600 16px var(--serif);margin-right:8px}
   .row{cursor:pointer}.row:hover rect.hit{fill:var(--hover)}.row.flash rect.hit{fill:#a21caf26}
   .badge{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-  .s-running{background:var(--run)}.s-waiting{background:var(--ring-wait)}.s-done{background:var(--done)}.s-idle{background:var(--idle)}
+  .s-running{background:var(--run)}.s-waiting{background:var(--ring-wait)}.s-done{background:var(--done)}.s-idle{background:var(--idle)}.s-paused,.s-queued{background:#8b5cf6}
   /* buttons & fields */
   button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 12px;cursor:pointer;font:inherit}
   button:hover{border-color:var(--accent)}
@@ -155,7 +155,8 @@
   .pm{color:var(--dim);font-size:12px;margin:3px 0;word-break:break-word}.pm code,.plan code{font:11px monospace}
   .pill{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:1px 9px;color:var(--dim);white-space:nowrap;background:var(--card)}
   .p-running{color:var(--run);border-color:var(--run)}.p-waiting{color:var(--wait);border-color:var(--ring-wait)}
-  .p-done,.p-merged{color:var(--done);border-color:var(--done)}.p-stopped{color:var(--danger);border-color:var(--danger)}
+  .p-done,.p-merged{color:var(--done);border-color:var(--done)}.p-stopped{color:var(--danger);border-color:var(--danger)}.p-paused,.p-queued{color:#7c3aed;border-color:#8b5cf6}
+  .lim{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}.lim.hot{color:#7c3aed;border-color:#8b5cf6}.lim.warn{color:var(--wait);border-color:var(--ring-wait)}
   .team{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px 10px}.team .chip{cursor:pointer}.team .chip:hover{border-color:var(--accent)}
   /* mission board */
   #vBoard{overflow:auto}
@@ -312,6 +313,7 @@
     .pj{padding:6px 12px}
   }
   .srow{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+  .mrow{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.mrow label{font-size:12px;color:var(--dim)}.mrow select{margin-left:4px}
   .srow>span{flex:1;min-width:0}.srow input[type=checkbox]{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}.srow button{flex:none}.srow small{display:block;color:var(--dim);margin-top:2px;font-size:12px}
   .srow input[type=number]{width:90px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
   .shd{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}.shd b{font:600 17px var(--serif)}
@@ -328,7 +330,7 @@
 <header id="top">
   <b class="logo">Agent Hub</b>
   <div id="projbar" aria-label="Projects"></div>
-  <span class="chip" id="agentsChip" hidden>0 agents</span>
+  <span class="chip" id="agentsChip" hidden>0 agents</span><span class="lim" id="limChip" hidden></span>
   <button class="chip need" id="needChip" hidden></button>
   <span class="sp"></span>
   <button id="searchBtn" title="Search commits and chats (Ctrl+K)">Search</button>
@@ -427,15 +429,16 @@
 // Colors used by the SVG drawings (the CSS ones live in the theme variables). Switched by setThemeVars().
 const THEMES={
   light:{lanes:['#7a6f5a','#1d4ed8','#be185d','#15803d','#b45309','#7e22ce','#c2410c'],INK:'#2b2417',DIM:'#7a6f5a',PAPER:'#f5efe3',CARD:'#fffaf0',RING:'#d6c9ab',pm:'#a21caf',
-    stat:{running:'#1d4ed8',waiting:'#d97706',done:'#15803d',idle:'#9a8f78'},label:{running:'#1d4ed8',waiting:'#b45309',done:'#15803d',idle:'#7a6f5a'}},
+    stat:{running:'#1d4ed8',waiting:'#d97706',done:'#15803d',idle:'#9a8f78',paused:'#7c3aed'},label:{running:'#1d4ed8',waiting:'#b45309',done:'#15803d',idle:'#7a6f5a',paused:'#6d28d9'}},
   dark:{lanes:['#8b9097','#60a5fa','#f472b6','#4ade80','#fbbf24','#c084fc','#fb923c'],INK:'#e8e9eb',DIM:'#8b9097',PAPER:'#0e0f11',CARD:'#16181b',RING:'#2f343b',pm:'#6b7280',
-    stat:{running:'#60a5fa',waiting:'#f59e0b',done:'#4ade80',idle:'#6b7280'},label:{running:'#60a5fa',waiting:'#fbbf24',done:'#4ade80',idle:'#8b9097'}}};
+    stat:{running:'#60a5fa',waiting:'#f59e0b',done:'#4ade80',idle:'#6b7280',paused:'#a78bfa'},label:{running:'#60a5fa',waiting:'#fbbf24',done:'#4ade80',idle:'#8b9097',paused:'#c4b5fd'}}};
 let LANE_COLOR,INK,DIM,PAPER,CARD,RING,STAT_COL,STAT_LABEL;
 const HARNESS={claude:{c:'#d97757',l:'C'},pm:{c:'#a21caf',l:'PM'}};
 function setThemeVars(t){const T=THEMES[t==='dark'?'dark':'light'];LANE_COLOR=T.lanes;INK=T.INK;DIM=T.DIM;PAPER=T.PAPER;CARD=T.CARD;RING=T.RING;STAT_COL=T.stat;STAT_LABEL=T.label;HARNESS.pm.c=T.pm}
 setThemeVars(document.documentElement.getAttribute('data-theme'));
-const SC={running:'run',waiting:'wait',done:'done',idle:'idle'};
-const STAT_TXT_SHORT={running:'working',waiting:'needs you',done:'done',idle:'stopped'};
+const SC={running:'run',waiting:'wait',done:'done',idle:'idle',paused:'paused'};
+const STAT_TXT_SHORT={running:'working',waiting:'needs you',done:'done',idle:'stopped',paused:'paused'};
+const hhmm=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 let S=null;                // S = the state of the CURRENT project (everything below works on S)
 let PROJ={}, CUR=null;     // all projects (id -> {id,name,path,status,error,state}) and the one being viewed
 const OPENED={};           // projects where the PM chat has already been opened once
@@ -503,7 +506,17 @@ function renderTop(){
   const ac=$('#agentsChip'),nc=$('#needChip');
   if(S){const ags=S.worktrees.filter(w=>w.agent),need=needCount();
     ac.hidden=false;ac.textContent=`${ags.length} agent${ags.length===1?'':'s'}`;nc.hidden=!need;nc.textContent=`${need} need${need===1?'s':''} you`}
-  else{ac.hidden=true;nc.hidden=true}}
+  else{ac.hidden=true;nc.hidden=true}
+  renderLimit()}
+// Claude plan usage (Pro): how much of the current window is used, and the pause when it runs out. Shared by all projects.
+function renderLimit(){
+  const lc=$('#limChip'),all=Object.values(PROJ).map(p=>p.state?.plan).filter(Boolean);
+  const pl=all.find(x=>x.status==='rejected')||all.sort((a,b)=>(b.at||0)-(a.at||0))[0]||null; // a pause anywhere wins; else the newest figures
+  if(!pl||(pl.status!=='rejected'&&pl.utilization==null)){lc.hidden=true;return}
+  lc.hidden=false;const pct=pl.utilization==null?null:Math.round(pl.utilization*(pl.utilization<=1?100:1));
+  lc.className='lim'+(pl.status==='rejected'?' hot':pl.status==='warning'?' warn':'');
+  lc.textContent=pl.status==='rejected'?`⏸ Claude limit · resumes ${hhmm(pl.resetsAt)}`:`Claude ${pct}% used${pl.resetsAt?' · resets '+hhmm(pl.resetsAt):''}`;
+  lc.title=pl.status==='rejected'?'Your Claude plan usage limit is reached. Every agent is paused and resumes by itself when it resets.':'How much of your Claude plan\'s current usage window is used (shared by every agent and project).'}
 function renderOverviewClassic(){
   const v=$('#ovClassic'),ids=Object.keys(PROJ);
   const card=p=>{const st=p.state;let body;
@@ -712,7 +725,7 @@ function renderAll(){
       else if(a.status==='waiting'){line=`Wants to: ${esc((a.req?.text||'').slice(0,80))}`;acts=a.req?`<div class="req"><button class="ok" data-ra="${id}|${a.req.id}|1">Allow</button><button class="no" data-ra="${id}|${a.req.id}|0">Deny</button></div>`:''}
       else if(a.status==='done'){line=esc(reviewLine(a));acts=`<div class="req"><button data-aopen="${id}|${esc(w.br)}">Review</button><button class="ok" data-rmerge="${id}|${esc(w.br)}">Merge</button></div>`}
       else line=esc(a.error||'Stopped');
-      const pc=a.status==='running'?'running':a.status==='waiting'?'waiting':a.status==='done'?'done':'stopped';
+      const pc=a.status==='running'?'running':a.status==='waiting'?'waiting':a.status==='done'?'done':a.status==='paused'?'paused':'stopped';
       return `<div class="acard" data-aopen="${id}|${esc(w.br)}"><div class="ct"><span class="av sm" style="background:${H.c}">${H.l}</span><b title="${esc(w.br)}">${esc(w.br)}</b><span class="pill p-${pc}">${STAT_TXT_SHORT[a.status]}</span></div><div class="cs" style="${a.status==='waiting'?'color:var(--wait)':''}">${line}</div>${acts}</div>`};
     return `<div class="acol ${need?'attn':''}"><div class="ah"><b>${esc(p.name)}</b>${need?`<span class="pn2">${need}</span>`:''}<button data-popen="${id}">Open</button></div><div class="apath">${esc(p.path)}</div>${showMini?`<canvas class="mmh" data-mmh="${id}" title="Open ${esc(p.name)}"></canvas>`:''}
       <div class="arow" data-pmopen="${id}"><span class="av sm" style="background:${HARNESS.pm.c}">PM</span><b>PM</b><span class="sp"></span>${prop?`<span class="pn2">${prop} proposal${prop>1?'s':''}</span>`:`<span class="pill">${st.pm?(st.pm.status==='running'?'thinking':'ready'):'not started'}</span>`}</div>
@@ -1033,7 +1046,7 @@ function boardTasks(){
   (S.pm?.log||[]).forEach(e=>(e.blocks||[]).forEach((b,bi)=>{if(b.type!=='plan'||b.dismissed)return;
     b.tasks.forEach(t=>{inPlan.add(t.branch);if(t.state==='removed')return;out.push({plan:true,e,bi,t,branch:t.branch,title:t.title,agent:t.agent,state:t.state})})}));
   S.worktrees.forEach(w=>{if(!w.agent||inPlan.has(w.br))return;
-    out.push({plan:false,branch:w.br,title:w.br,agent:w.agent.h,state:{running:'running',waiting:'waiting',done:'done',idle:'stopped'}[w.agent.status]})});
+    out.push({plan:false,branch:w.br,title:w.br,agent:w.agent.h,state:{running:'running',waiting:'waiting',done:'done',idle:'stopped',paused:'paused'}[w.agent.status]})});
   // Branches merged through the app stay visible (read from git history), even without an agent or a plan.
   const have=new Set(out.filter(k=>k.state==='merged').map(k=>k.branch));
   (S.merged||[]).forEach(m=>{if(have.has(m.branch)||S.worktrees.some(w=>w.br===m.branch&&w.agent))return;have.add(m.branch);
@@ -1109,7 +1122,8 @@ function boardSub(k,a){
   if(k.state==='done'&&noWork(k.branch))return noWork(k.branch)==='merged'?'already merged · leftover branch':'finished · made no changes';
   if(k.state==='done'&&a?.queued)return 'merging automatically · '+a.queued;
   if(k.state==='done')return 'finished · '+reviewLine(a).replace(/\.$/,'').toLowerCase();
-  if(k.state==='stopped')return 'stopped'+(a?.error&&a.error!=='Stopped'?' · '+a.error.slice(0,40):'');
+  if(k.state==='stopped')return 'stopped'+(a?.taskUnknown?' · task unknown, cannot resume':a?.error&&a.error!=='Stopped'?' · '+a.error.slice(0,40):'');
+  if(k.state==='paused')return 'paused · Claude usage limit, resumes '+(a?.pauseUntil?hhmm(a.pauseUntil):'soon');
   return '';
 }
 function boardButtons(n,k,a,toStart){
@@ -1271,7 +1285,7 @@ const PM='@pm';
 const PM_STUB={h:'pm',status:'done',task:'Ready',log:[],prompt:'',req:null};
 const agentOf=b=>b===PM?(S?.pm||PM_STUB):S?.worktrees.find(w=>w.br===b)?.agent;
 const PM_INTRO='Your project manager. Tell it what you want built. It plans the work, runs the team, and reports back — you approve each step with a click.';
-const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:'Finished — ready to merge',merged:'Merged',stopped:'Stopped',removed:'Removed'};
+const TASK_STATE={todo:'Not started',running:'Working',waiting:'Needs you',done:'Finished — ready to merge',merged:'Merged',stopped:'Stopped',removed:'Removed',paused:'Paused (usage limit)',queued:'Queued'};
 const agentLabel=h=>({claude:'Claude'}[h]||h);
 // Helpers (subagents): small agents an agent starts for part of its task.
 const subCount=(a,st)=>(a?.subs||[]).filter(s=>s.status===st).length;
@@ -1302,9 +1316,9 @@ function planHtml(e,bi,b){
       let act='';
       if(t.error)act=`<div class="warn">${esc(t.error)}</div>`;
       else if(t.state==='todo'&&!t.approved)act=`<button class="ok" data-plan="task" data-e="${e.id}" data-b="${bi}" data-t="${esc(t.id)}">${t.blocked?'Approve — starts when ready':'Start'}</button>`;
-      else if(t.state==='todo')act=`<span class="pm">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':'starting…'}</span>`;
+      else if(t.state==='todo')act=`<span class="pm">Approved — ${t.blocked?'starts when '+t.after.map(esc).join(', ')+' is merged':t.queued?`queued: ${S.settings?.maxAgents||2} worker(s) at a time, starts when one finishes`:'starting…'}</span>`;
       return `<div class="pt"><div class="pth"><span class="av sm" style="background:${H.c}">${H.l}</span><b>${esc(t.title)}</b><span class="pill p-${t.state}">${TASK_STATE[t.state]||t.state}</span>${t.state==='todo'&&t.after.length&&!t.blocked&&!t.approved?'<span class="pill p-done">Unblocked — ready</span>':''}</div>
-        <div class="pm"><code>${esc(t.branch)}</code> · ${esc(agentLabel(t.agent))}${t.files.length?' · '+t.files.map(esc).join(', '):''}${t.after.length?' · after '+t.after.map(esc).join(', '):''}</div>${act}</div>`}).join('')+
+        <div class="pm"><code>${esc(t.branch)}</code> · ${t.role==='qa'?'QA (tests only)':'Builder'}${t.model?' · '+esc(t.model):''}${t.files.length?' · '+t.files.map(esc).join(', '):''}${t.after.length?' · after '+t.after.map(esc).join(', '):''}</div>${act}</div>`}).join('')+
     `<div class="req">${anyTodo?`<button class="ok" data-plan="all" data-e="${e.id}" data-b="${bi}">Approve &amp; start all</button>`:''}<button data-plan="dismiss" data-e="${e.id}" data-b="${bi}">Dismiss</button></div></div>`}
 function actionsHtml(e,bi,b){
   const open=b.items.some(i=>i.status==='proposed');
@@ -1511,7 +1525,7 @@ function renderUsage(){
       <div class="uc"><h4>Share of time worked</h4>${stack('time',totT,fmtDur)}</div>
       <div class="uc wide"><h4>Tokens over time</h4>${tokChart(u.hist||[])}<div class="lg" style="margin-top:6px">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]}</span>`).join('')}</div></div>
       <div class="uc wide"><h4>By agent</h4>${rows.length?`<div style="overflow:auto"><table class="utb"><thead><tr><th>Agent</th><th>Role</th><th>Status</th><th>Tokens</th><th>Turns</th><th>Actions</th><th>Time</th></tr></thead><tbody>
-        ${rows.map(i=>`<tr><td>${dot(i.h)}<code>${esc(i.name)}</code></td><td>${i.h==='pm'?'PM':'Worker'}</td><td>${i.status==='running'?'working':i.status==='waiting'?'needs you':i.status==='idle'?'stopped':'done'}</td><td>${i.tok>0?fmtTok(i.tok):'—'}</td><td>${i.turns}</td><td>${i.calls}</td><td>${fmtDur(i.time)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="usub">No agents yet.</div>'}</div>
+        ${rows.map(i=>`<tr><td>${dot(i.h)}<code>${esc(i.name)}</code></td><td>${i.h==='pm'?'PM':'Worker'}</td><td>${i.status==='running'?'working':i.status==='waiting'?'needs you':i.status==='idle'?'stopped':i.status==='paused'?'paused':'done'}</td><td>${i.tok>0?fmtTok(i.tok):'—'}</td><td>${i.turns}</td><td>${i.calls}</td><td>${fmtDur(i.time)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="usub">No agents yet.</div>'}</div>
     </div>`;
 }
 setInterval(()=>{if(VIEW==='usage'&&S&&!$('#vUsage').hidden&&!document.hidden)renderUsage()},5000); // keeps the running agents' time ticking
@@ -1556,6 +1570,8 @@ function setHtml(){
   const stale=S.stale||[];
   return `<div class="shd"><b>Settings — ${esc(S.repo)}</b><button id="setX" title="Close">×</button></div>
     <div class="srow" style="border-top:0"><span><b>Usage</b><small><a href="#" id="setUse">See what each agent used</a> — tokens, time and share of work.</small></span></div>
+    <div class="srow"><span><b>Workers at once</b><small>How many agents may work at the same time. Your Claude plan's usage is shared by all of them, so fewer is often faster overall. Approved tasks beyond this wait their turn.</small></span><input type="number" id="setMax" min="1" max="8" value="${st.maxAgents||2}" style="width:70px"></div>
+    <div class="srow"><span><b>Claude models</b><small>Per role. Opus is the strongest but uses your plan's allowance fastest; Haiku is the lightest.</small><div class="mrow">${[['modelPm','PM'],['modelBuilder','Builders'],['modelReviewer','Reviewer']].map(([k,l])=>`<label>${l} <select data-model="${k}">${['sonnet','opus','haiku'].map(m=>`<option ${st[k]===m?'selected':''}>${m}</option>`).join('')}</select></label>`).join(' ')}</div></span></div>
     <div class="srow"><span><b>Resume interrupted work</b><small>After the app restarts, agents that were working pick their task up again.</small></span><input type="checkbox" id="setRes" ${st.autoResume!==false?'checked':''}></div>
     <div class="srow"><span><b>Auto-merge small, approved changes</b><small>Only when a reviewer approved it, no issues are open, there are no conflicts and it touches 6 files / 250 lines at most. Off by default.</small></span><input type="checkbox" id="setAuto" ${st.autoMerge?'checked':''}></div>
     <div class="srow"><span><b>Autopilot</b><small>When an agent finishes, the app tests its work together with ${esc(S.main)}, sends review issues and failures back to the agent, resolves conflicts, merges dependencies first, and merges by itself when everything passes. You only get involved if it gets stuck. Every merge can be undone from the Board.</small></span><input type="checkbox" id="setAP" ${st.autopilot!==false?'checked':''}></div>
@@ -1571,6 +1587,8 @@ function wireSettings(){
   $('#setX').onclick=()=>$('#setDlg').close();
   $('#setUse').onclick=e=>{e.preventDefault();$('#setDlg').close();setView('usage')};
   $('#setRes').onchange=e=>send({type:'set_setting',key:'autoResume',value:e.target.checked});
+  $('#setMax').onchange=e=>send({type:'set_setting',key:'maxAgents',value:Math.min(8,Math.max(1,Number(e.target.value)||2))});
+  $('#setBody').querySelectorAll('[data-model]').forEach(s=>s.onchange=()=>send({type:'set_setting',key:s.dataset.model,value:s.value}));
   $('#setAuto').onchange=e=>{if(e.target.checked&&!confirm('Merge small changes into '+S.main+' automatically once a reviewer approves them?\n\nYou can turn this off any time.')){e.target.checked=false;return}send({type:'set_setting',key:'autoMerge',value:e.target.checked})};
   $('#setAP').onchange=e=>{if(e.target.checked&&!confirm('Turn on Autopilot?\n\nFinished work that passes its checks is merged into '+S.main+' automatically. You can undo any merge from the Board.')){e.target.checked=false;return}send({type:'set_setting',key:'autopilot',value:e.target.checked})};
   $('#setFix').onchange=e=>send({type:'set_setting',key:'autoFix',value:e.target.checked});

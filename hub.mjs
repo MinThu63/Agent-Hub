@@ -109,6 +109,10 @@ function onChild(pr, m) {
   if (!m || typeof m !== 'object') return;
   if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; pr.restarts = 0; broadcastProjects(); return; }
   if (m.type === 'state') pr.state = m.state;
+  if (m.type === 'limit') { // the Claude usage allowance is shared by every project: pause them all until it resets
+    for (const o of projects.values()) if (o !== pr) toChild(o, { type: 'limit_pause', resetsAt: m.resetsAt });
+    return;
+  }
   broadcast({ ...m, project: pr.id });
 }
 const toChild = (pr, m) => { try { if (pr.proc?.connected) { pr.proc.send(m); return true; } } catch {} return false; };

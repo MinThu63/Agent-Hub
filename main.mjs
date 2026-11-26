@@ -142,8 +142,8 @@ const openExternal = url => { try { if (/^https?:$/.test(new URL(url).protocol))
 
 function hardenSessions() {
   // The app window may show desktop notifications and nothing else (no camera, mic, location, …). Previews get nothing.
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'notifications' && wc === win?.webContents));
-  session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'notifications' && !!win && wc === win.webContents);
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(['notifications', 'clipboard-sanitized-write'].includes(perm) && wc === win?.webContents));
+  session.defaultSession.setPermissionCheckHandler((wc, perm) => ['notifications', 'clipboard-sanitized-write'].includes(perm) && !!win && wc === win.webContents);
   for (const part of ['preview', 'preview-offline']) {
     const pv = session.fromPartition(part);
     pv.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));

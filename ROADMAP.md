@@ -101,6 +101,14 @@
 - Phase 5 — sensitivity levels: Normal or Sensitive per project. Sensitive: sandbox always on, every command asks (edits too, unless
   relaxed), autopilot does every check but never merges by itself, auto-merge and pushing are off, previews are offline, and the PM is
   told. A lock marks sensitive projects. Your code is still sent to Claude (Anthropic); the levels don't change that.
+- Phase 6 — merge gate in code, budgets, stop-everything, audit: the gate now also blocks on possible secrets in the diff (until
+  removed or confirmed "not a secret"), requires an approving review of the latest commit when set (always in a sensitive project;
+  autopilot asks for it), and flags risky changes (dependencies and install scripts, new network calls, CI and git hooks, weaker tests,
+  a changed test command) — shown to the reviewer, and in a sensitive project they must be confirmed. Confirmations are tied to the
+  exact commit and logged. Per-task budgets (minutes, tokens, turns) stop a worker and keep its work. A red "Stop all" stops every
+  agent in every project, empties the merge queue and un-approves tasks not yet started. The Usage tab shows the project's
+  append-only activity log (starts, state changes with model and tokens, approvals, confirmations, merges, limits, stops).
+  Merging stays code: no agent has any way to merge.
 
 ## Next (agreed plan, in order)
 2. Reliability: agent states + heartbeat in an event log, the task kept on disk, real PM tools instead of JSON in chat, usage-limit
@@ -108,7 +116,7 @@
 3. (done) Studio view: a three.js scene of the team (desks, meetings, raised hands), driven by the event log.
 4. (done) Sandbox: Docker Desktop on WSL2, one container per agent, no network for agent commands except Anthropic's API.
 5. (done) Sensitivity levels per project (Normal / Sensitive).
-6. Merge gate fully in code (review, tests in the sandbox, secret scan, risky-change flags, human approval when sensitive),
+6. (done) Merge gate fully in code (review, tests in the sandbox, secret scan, risky-change flags, human approval when sensitive),
    per-task budgets, stop-everything button, append-only audit log, optional QA role.
 7. Self-improvement: stable and dev copies, promotion only after tests and a health check, automatic rollback.
 8. Remote control (last).

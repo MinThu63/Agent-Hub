@@ -317,6 +317,10 @@
   #studioFlat{padding:24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;align-content:start}
   .sdesk{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card);cursor:pointer}.sdesk b{display:block;margin-bottom:4px}.sdesk small{color:var(--dim)}
   .srow{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+  #stopAllBtn{color:var(--danger);border-color:var(--danger)}
+  .gf{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0}.gf.bad{border-color:var(--danger)}.gf.warn{border-color:var(--ring-wait)}
+  .gf ul{margin:6px 0 8px 18px;padding:0}.gf li{margin:3px 0;font-size:13px}.gf code{font-size:12px}
+  .audit{font:12px ui-monospace,Consolas,monospace;max-height:420px;overflow:auto}.audit div{padding:3px 0;border-bottom:1px solid var(--line)}.audit .k{display:inline-block;min-width:84px;color:var(--dim)}
   .sbtok{display:flex;gap:6px;margin-top:8px}.sbtok input{flex:1;min-width:0}
   .srow>span{flex:1;min-width:0}.srow>select,.srow>input[type=checkbox],.srow>input[type=number]{flex:none;width:auto}
   label.chk{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px}
@@ -343,6 +347,7 @@
   <button id="searchBtn" title="Search commits and chats (Ctrl+K)">Search</button>
   <button id="setBtn" title="Automation and cleanup">Settings</button>
   <button id="legendBtn" title="What do the symbols mean?">Legend</button>
+  <button id="stopAllBtn" class="danger" title="Stop every agent in every project now (their work is kept)">Stop all</button>
   <button id="themeBtn" title="Switch the theme">Dark</button>
   <button class="pri" id="newBtn">+ New agent</button>
   <span class="conn off" id="conn">connecting…</span>
@@ -489,6 +494,7 @@ function connect(){
       render();if(PANEL&&TAB==='changes')askChangesSoon()}
     else if(m.type==='menu'){if(mine&&m.rid===MENU_RID)showBranchMenu(m.data)}
     else if(m.type==='changes'){if(!mine)return;CH[m.branch]=m.data;if(m.branch===PANEL)renderPanel()}
+    else if(m.type==='audit'){if(mine){AUDIT=m.items;const l=$('#auditList');if(l)l.innerHTML=auditHtml()}}
     else if(m.type==='toast')toast((!mine&&PROJ[m.project]?`[${PROJ[m.project].name}] `:'')+m.msg,m.error)});
   window.hub.send({type:'hub_hello'}); // ask for the project list and every project's current state
 }
@@ -1398,6 +1404,16 @@ function diffHtml(sec,file,cmts=[]){if(!sec)return '<div class="note">No diff av
 
 // "Second opinion": another agent reviews the changes (read-only) and leaves comments.
 
+// Automatic checks on the changes: possible secrets (always block until confirmed) and risky kinds of change
+// (dependencies, network calls, CI, weaker tests: they need your OK in a sensitive project).
+function findingsHtml(d){
+  const f=d.findings;if(!f||(!f.secrets.length&&!f.risky.length&&!f.needReview))return '';
+  const key=(items)=>f.tip+':'+items.map(x=>`${x.kind}|${x.file}|${x.line??''}`).sort().join(',');
+  let h='';
+  if(f.secrets.length)h+=`<div class="gf ${f.secretsOpen?'bad':''}"><b>${f.secretsOpen?'⚠ Possible secrets in these changes':'✓ Possible secrets — you confirmed they are not secrets'}</b><ul>${f.secrets.map(s=>`<li>${esc(s.kind)} — <code>${esc(s.file)}${s.line?':'+s.line:''}</code>${s.text?` <code>${esc(s.text)}</code>`:''}</li>`).join('')}</ul>${f.secretsOpen?`<div class="pm">A secret merged into the project stays in its history. Ask the agent to remove it and read it from the environment instead.</div><div class="req"><button data-gfix="secrets">Ask the agent to remove it</button><button data-gack="secrets" data-key="${esc(key(f.secrets))}">Not a secret — allow</button></div>`:''}</div>`;
+  if(f.risky.length)h+=`<div class="gf ${f.riskyOpen?'warn':''}"><b>${f.riskyOpen?'Risky changes — check them before merging':f.sensitive?'✓ Risky changes — you checked them':'Changes worth a look'}</b><ul>${f.risky.map(r=>`<li><b>${esc(r.kind)}</b> — <code>${esc(r.file)}</code>: ${esc(r.detail)}</li>`).join('')}</ul>${f.riskyOpen?`<div class="req"><button class="ok" data-gack="risky" data-key="${esc(key(f.risky))}">I checked these — allow</button></div>`:f.sensitive?'':'<div class="pm">Shown to the reviewer too. In a sensitive project you would have to confirm them.</div>'}</div>`;
+  if(f.needReview)h+=`<div class="gf warn"><b>Needs an approving review</b><div class="pm">${f.sensitive?'Sensitive project: every change is reviewed before merging.':'This project requires a review before merging (Settings).'} Autopilot asks for it by itself when the agent finishes.</div></div>`;
+  return h}
 function reviewHtml(a,d){
   const W=S.workers||[],rv=a.review,defaultRv=W.find(k=>k!==a.h)||W[0];
   const sel='';
@@ -1434,6 +1450,7 @@ function changesHtml(){
   if(d.conflicts?.length){const busy=ag&&(ag.status==='running'||ag.status==='waiting');
     h+=`<div class="ask" style="border-color:var(--danger);background:var(--no-bg)"><b>Would conflict with ${esc(S.main)}</b> in <code>${d.conflicts.map(esc).join(', ')}</code>. Other work merged since this branch started changed the same lines, so merging now would fail.<div class="req"><button class="ok" data-fix="1" ${busy?'disabled':''}>Ask ${esc(agentLabel(ag?.h))} to fix it</button></div></div>`}
   if(PANEL!==PM)h+=checkHtml(d,ag);
+  if(ag&&PANEL!==PM&&d&&!d.error)h+=findingsHtml(d);
   if(ag&&PANEL!==PM)h+=reviewHtml(ag,d);
   h+=d.files.length?d.files.map(f=>{const key=PANEL+'|'+f.file,open=EXP.has(key),i=f.file.lastIndexOf('/');
     return `<div class="file"><div class="fh" data-f="${esc(key)}"><span class="st st-${f.st}">${f.st}</span><span class="fp"><i>${esc(i>=0?f.file.slice(0,i+1):'')}</i>${esc(f.file.slice(i+1))}</span><span><b class="pa">+${f.add}</b> <b class="pd">−${f.del}</b></span><span>${open?'▾':'▸'}</span></div>${open?diffHtml(pm[f.file],f.file,rcs):''}</div>`}).join(''):'<div class="note">No file changes on this branch yet.</div>';
@@ -1478,6 +1495,8 @@ function renderPanel(){
     else if(k==='dismissall')send({type:'review_dismiss',branch:PANEL})});
   pb.querySelectorAll('[data-fix]').forEach(b=>b.onclick=()=>{const files=(CH[PANEL]?.conflicts||[]).join(', ');
     send({type:'send',branch:PANEL,text:`The ${S.main} branch now has changes that conflict with yours in: ${files}. Please run "git merge ${S.main}" in your worktree, resolve the conflicts keeping the intent of both sides, commit, and reply with a short summary of what you did.`});FORCE_BOTTOM=true;setTab('chat')});
+  pb.querySelectorAll('[data-gack]').forEach(b=>b.onclick=()=>{if(b.dataset.gack==='secrets'&&!confirm('Allow this even though it looks like a secret?\n\nOnly do this if you are sure it is not a real password, key or token.'))return;send({type:'gate_ack',branch:PANEL,what:b.dataset.gack,key:b.dataset.key})});
+  pb.querySelectorAll('[data-gfix]').forEach(b=>b.onclick=()=>{const f=CH[PANEL]?.findings;send({type:'send',branch:PANEL,text:`The automatic check found what looks like a secret in your changes: ${(f?.secrets||[]).map(s=>`${s.kind} in ${s.file}${s.line?':'+s.line:''}`).join('; ')}. Remove it from the code (and from any file you added), read it from an environment variable or a config file that is not committed instead, and reply with what you changed.`});FORCE_BOTTOM=true;setTab('chat')});
   pb.querySelectorAll('[data-rvc]').forEach(b=>b.onclick=()=>send({type:'review_dismiss',branch:PANEL,ids:+b.dataset.rvc}));
 
   pb.querySelectorAll('[data-f]').forEach(r=>r.onclick=()=>{EXP.has(r.dataset.f)?EXP.delete(r.dataset.f):EXP.add(r.dataset.f);renderPanel()});
@@ -1553,10 +1572,22 @@ function renderUsage(){
       <div class="uc"><h4>Share of tokens</h4>${stack('tok',tot,fmtTok)}</div>
       <div class="uc"><h4>Share of time worked</h4>${stack('time',totT,fmtDur)}</div>
       <div class="uc wide"><h4>Tokens over time</h4>${tokChart(u.hist||[])}<div class="lg" style="margin-top:6px">${KEYS.map(k=>`<span><b style="background:${HCOL[k]}"></b>${HNAME[k]}</span>`).join('')}</div></div>
+      <div class="uc wide"><h4>Activity log <button id="auditRefresh" style="margin-left:8px">Refresh</button><button id="auditCopy">Copy all</button></h4><div class="usub">Every start, state change, approval, confirmation, merge, limit and stop in this project, with the model and tokens. Kept on disk and never edited.</div><div class="audit" id="auditList">${auditHtml()}</div></div>
       <div class="uc wide"><h4>By agent</h4>${rows.length?`<div style="overflow:auto"><table class="utb"><thead><tr><th>Agent</th><th>Role</th><th>Status</th><th>Tokens</th><th>Turns</th><th>Actions</th><th>Time</th></tr></thead><tbody>
         ${rows.map(i=>`<tr><td>${dot(i.h)}<code>${esc(i.name)}</code></td><td>${i.h==='pm'?'PM':'Worker'}</td><td>${i.status==='running'?'working':i.status==='waiting'?'needs you':i.status==='idle'?'stopped':i.status==='paused'?'paused':'done'}</td><td>${i.tok>0?fmtTok(i.tok):'—'}</td><td>${i.turns}</td><td>${i.calls}</td><td>${fmtDur(i.time)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="usub">No agents yet.</div>'}</div>
     </div>`;
+  wireAudit();
 }
+let AUDIT=null,AUDIT_AT=0;
+function auditHtml(){
+  if(!AUDIT)return '<div>Loading…</div>';if(!AUDIT.length)return '<div>Nothing yet.</div>';
+  const txt=e=>{const {t,kind,...r}=e;return Object.entries(r).map(([k,v])=>`${k}=${typeof v==='object'?JSON.stringify(v):v}`).join(' ')};
+  return AUDIT.slice().reverse().map(e=>`<div><span class="k">${esc(new Date(e.t).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}))}</span> <b>${esc(e.kind)}</b> ${esc(txt(e)).slice(0,300)}</div>`).join('')}
+function wireAudit(){
+  const r=$('#auditRefresh'),c=$('#auditCopy');if(!r)return;
+  r.onclick=()=>send({type:'audit'});
+  c.onclick=()=>{navigator.clipboard?.writeText((AUDIT||[]).map(e=>JSON.stringify(e)).join('\n')).then(()=>toast('Activity log copied'),()=>toast('Could not copy',true))};
+  if(Date.now()-AUDIT_AT>15000){AUDIT_AT=Date.now();send({type:'audit'})}}
 setInterval(()=>{if(VIEW==='usage'&&S&&!$('#vUsage').hidden&&!document.hidden)renderUsage()},5000); // keeps the running agents' time ticking
 
 // ---------- PM templates ----------
@@ -1601,6 +1632,8 @@ function setHtml(){
     <div class="srow" style="border-top:0"><span><b>Usage</b><small><a href="#" id="setUse">See what each agent used</a> — tokens, time and share of work.</small></span></div>
     <div class="srow"><span><b>Sensitivity</b><small>${st.level==='sensitive'?'<b>Sensitive:</b> agents always run in the sandbox (no internet), every command asks you, nothing merges by itself, nothing is pushed, and previews are offline. Your code is still sent to Claude (Anthropic) to work on it.':'<b>Normal:</b> agents edit freely in their own folder; harmless commands run without asking; autopilot may merge finished work.'}</small>${st.level==='sensitive'?`<label class="chk"><input type="checkbox" id="setAskEd" ${st.askEdits!==false?'checked':''}> Ask me before every file edit too</label>`:''}</span><select id="setLvl"><option value="normal" ${st.level!=='sensitive'?'selected':''}>Normal</option><option value="sensitive" ${st.level==='sensitive'?'selected':''}>Sensitive</option></select></div>
     <div class="srow"><span><b>Sandbox</b><small>Run this project's agents inside Docker: each sees only its own folder and cannot reach the internet (except Claude), and the tests run there too. Commands then run without asking you, because they can't touch your computer. Needs Docker Desktop and a sandbox sign-in.</small>${sbStatusHtml()}</span><input type="checkbox" id="setSb" ${st.sandbox||st.level==='sensitive'?'checked':''} ${st.level==='sensitive'?'disabled title="Always on for a sensitive project"':''}></div>
+    <div class="srow"><span><b>Require a review before merging</b><small>A fresh reviewer must approve the latest version of every branch. Autopilot asks for it by itself. Always on in a sensitive project.</small></span><input type="checkbox" id="setRR" ${st.requireReview||st.level==='sensitive'?'checked':''} ${st.level==='sensitive'?'disabled':''}></div>
+    <div class="srow"><span><b>Budget per task</b><small>A worker that goes over any of these is stopped (its work is kept; resume it to continue). 0 means no limit.</small><div class="mrow"><label>Minutes <input type="number" id="setTM" min="0" value="${st.taskMinutes??90}" style="width:70px"></label><label>Thousand tokens <input type="number" id="setTT" min="0" value="${Math.round((st.taskTokens||0)/1000)}" style="width:80px"></label><label>Turns <input type="number" id="setTU" min="0" value="${st.taskTurns||0}" style="width:60px"></label></div></span></div>
     <div class="srow"><span><b>Workers at once</b><small>How many agents may work at the same time. Your Claude plan's usage is shared by all of them, so fewer is often faster overall. Approved tasks beyond this wait their turn.</small></span><input type="number" id="setMax" min="1" max="8" value="${st.maxAgents||2}" style="width:70px"></div>
     <div class="srow"><span><b>Claude models</b><small>Per role. Opus is the strongest but uses your plan's allowance fastest; Haiku is the lightest.</small><div class="mrow">${[['modelPm','PM'],['modelBuilder','Builders'],['modelReviewer','Reviewer']].map(([k,l])=>`<label>${l} <select data-model="${k}">${['sonnet','opus','haiku'].map(m=>`<option ${st[k]===m?'selected':''}>${m}</option>`).join('')}</select></label>`).join(' ')}</div></span></div>
     <div class="srow"><span><b>Resume interrupted work</b><small>After the app restarts, agents that were working pick their task up again.</small></span><input type="checkbox" id="setRes" ${st.autoResume!==false?'checked':''}></div>
@@ -1633,6 +1666,10 @@ function wireSettings(){
   $('#sbPrep')&&($('#sbPrep').onclick=()=>{send({type:'hub_sandbox_prepare'});toast('Preparing the sandbox… the first time takes a few minutes.')});
   $('#sbSave')&&($('#sbSave').onclick=async()=>{const v=$('#sbTok').value.trim();if(!v)return;try{await window.hub.setSecret('sandbox',v);$('#sbTok').value='';toast('Sandbox sign-in saved (encrypted by Windows).');send({type:'hub_check'})}catch(e){toast(String(e.message||e).replace(/^Error invoking remote method[^:]*: (Error: )?/,''),true)}});
   $('#sbClear')&&($('#sbClear').onclick=async()=>{await window.hub.setSecret('sandbox','');toast('Sandbox sign-in removed.');send({type:'hub_check'})});
+  $('#setRR').onchange=e=>send({type:'set_setting',key:'requireReview',value:e.target.checked});
+  $('#setTM').onchange=e=>send({type:'set_setting',key:'taskMinutes',value:Math.max(0,Number(e.target.value)||0)});
+  $('#setTT').onchange=e=>send({type:'set_setting',key:'taskTokens',value:Math.max(0,Number(e.target.value)||0)*1000});
+  $('#setTU').onchange=e=>send({type:'set_setting',key:'taskTurns',value:Math.max(0,Number(e.target.value)||0)});
   $('#setMax').onchange=e=>send({type:'set_setting',key:'maxAgents',value:Math.min(8,Math.max(1,Number(e.target.value)||2))});
   $('#setBody').querySelectorAll('[data-model]').forEach(s=>s.onchange=()=>send({type:'set_setting',key:s.dataset.model,value:s.value}));
   $('#setAuto').onchange=e=>{if(e.target.checked&&!confirm('Merge small changes into '+S.main+' automatically once a reviewer approves them?\n\nYou can turn this off any time.')){e.target.checked=false;return}send({type:'set_setting',key:'autoMerge',value:e.target.checked})};
@@ -1716,6 +1753,7 @@ function applyTheme(t,save){
   if(save){try{localStorage.setItem('ag-theme',t)}catch{}}
   const b=$('#themeBtn');b.textContent=t==='dark'?'Light':'Dark';b.title=t==='dark'?'Switch to the light theme':'Switch to the dark theme';
   if(S||Object.keys(PROJ).length)render()}
+$('#stopAllBtn').onclick=()=>{if(confirm('Stop every agent in every project now?\n\nTheir work is kept and they can be resumed. Merges waiting in the queue are cancelled, and approved tasks that have not started must be approved again.'))send({type:'hub_stop_all'})};
 $('#themeBtn').onclick=()=>applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark',true);
 try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',e=>{let saved=null;try{saved=localStorage.getItem('ag-theme')}catch{}if(!saved)applyTheme(e.matches?'dark':'light',false)})}catch{}
 applyTheme(document.documentElement.getAttribute('data-theme'),false);

@@ -194,6 +194,10 @@ async function onAppMessage(m) {
       for (const pr of projects.values()) toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken });
       return;
     }
+    if (m.type === 'hub_stop_all') { // the big red button: every project at once
+      for (const pr of projects.values()) toChild(pr, { type: 'stop_all', by: m.by || 'desktop' });
+      return;
+    }
     if (m.type === 'hub_sandbox_prepare') {
       ensureSandbox(msg => broadcast({ type: 'toast', msg })).then(() => setupCheck()).then(items => broadcast({ type: 'hub_check', items }))
         .catch(e => broadcast({ type: 'toast', msg: 'Sandbox: ' + e.message, error: true }));

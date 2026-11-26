@@ -128,3 +128,49 @@ test('a sensitive project asks before every command and never merges by itself',
     assert.equal(git(repo, 'show', 'main:s.txt'), 'secret work');
   } finally { killTree(s); }
 });
+
+test('a secret blocks the merge until it is removed or confirmed, and the confirmation is logged', { timeout: 90000 }, async () => {
+  const repo = makeRepo(), data = tmp('data'), s = startChild('server.mjs', [repo], data, ENV);
+  try {
+    await s.waitFor(m => m.type === 'ready');
+    s.send({ type: 'set_setting', key: 'autopilot', value: false });
+    s.send({ type: 'start', branch: 'feat/key', prompt: "WRITE cfg.js const key = 'AKIAABCDEFGHIJKLMNOP';" });
+    await s.waitState(st => agentOf(st, 'feat/key')?.status === 'done', 20000, 'done');
+    s.send({ type: 'changes', branch: 'feat/key' });
+    const ch = (await s.waitFor(m => m.type === 'changes' && m.branch === 'feat/key', 10000)).data;
+    assert.equal(ch.gate.ok, false); assert.match(ch.gate.reason, /secret/);
+    assert.equal(ch.findings.secrets[0].kind, 'AWS access key');
+    const key = ch.findings.tip + ':' + ch.findings.secrets.map(x => `${x.kind}|${x.file}|${x.line ?? ''}`).sort().join(',');
+    s.send({ type: 'gate_ack', branch: 'feat/key', what: 'secrets', key });
+    await s.waitFor(m => m.type === 'toast' && /not a secret/.test(m.msg), 10000, 'confirmed');
+    s.send({ type: 'merge', branch: 'feat/key' });
+    await s.waitState(st => st.merged.some(m => m.branch === 'feat/key'), 20000, 'merged after confirming');
+    s.send({ type: 'audit' });
+    const audit = (await s.waitFor(m => m.type === 'audit', 10000)).items;
+    assert.ok(audit.some(e => e.kind === 'confirm' && e.what === 'secrets'));
+    assert.ok(audit.some(e => e.kind === 'merge' && e.agent === 'feat/key'));
+  } finally { killTree(s); }
+});
+
+test('a task over its time budget is stopped, and Stop all stops everything', { timeout: 90000 }, async () => {
+  const repo = makeRepo(), s = startChild('server.mjs', [repo], tmp('data'), ENV);
+  try {
+    await s.waitFor(m => m.type === 'ready');
+    s.send({ type: 'set_setting', key: 'taskTurns', value: 1 });
+    s.send({ type: 'set_setting', key: 'maxAgents', value: 3 });
+    s.send({ type: 'start', branch: 'feat/a', prompt: 'SLEEP 60000' });
+    s.send({ type: 'start', branch: 'feat/b', prompt: 'SLEEP 60000' });
+    await s.waitState(st => agentOf(st, 'feat/a')?.status === 'running' && agentOf(st, 'feat/b')?.status === 'running', 15000, 'both running');
+    s.send({ type: 'stop_all' });
+    const st = await s.waitState(st => agentOf(st, 'feat/a')?.status === 'idle' && agentOf(st, 'feat/b')?.status === 'idle', 15000, 'both stopped');
+    assert.match(agentOf(st, 'feat/a').error, /Stop everything/);
+    // budget: one turn allowed; a resumed agent that has used it is stopped
+    s.send({ type: 'set_setting', key: 'taskTurns', value: 0 }); s.send({ type: 'set_setting', key: 'taskMinutes', value: 0 });
+    s.send({ type: 'start', branch: 'feat/c', prompt: 'WRITE c.txt one' });
+    await s.waitState(st => agentOf(st, 'feat/c')?.status === 'done', 15000, 'c done');
+    s.send({ type: 'set_setting', key: 'taskTurns', value: 1 });
+    s.send({ type: 'send', branch: 'feat/c', text: 'SLEEP 60000' });
+    const st2 = await s.waitState(st => agentOf(st, 'feat/c')?.status === 'idle', 30000, 'stopped by budget');
+    assert.match(agentOf(st2, 'feat/c').error, /budget/);
+  } finally { killTree(s); }
+});

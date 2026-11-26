@@ -99,3 +99,11 @@ test('the UI has no network connection and Gemini/DeepSeek are gone', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(!pkg.dependencies.ws, 'the WebSocket library is no longer needed');
 });
+
+test('every script in the page parses (a syntax error would leave the window blank)', () => {
+  const ui = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const blocks = [...ui.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+  assert.ok(blocks.length >= 2);
+  for (const [i, b] of blocks.entries()) assert.doesNotThrow(() => new Function(b), `script block ${i}`);
+  assert.doesNotThrow(() => new Function(fs.readFileSync(path.join(ROOT, 'ui', 'studio.js'), 'utf8')), 'ui/studio.js');
+});

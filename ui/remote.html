@@ -182,7 +182,7 @@
     var h='',n=needs(),props=S.projects.filter(function(p){return p.proposals});
     if(n.length||props.length){h+='<div class="sec">Needs you</div>';
       n.forEach(function(x){h+='<div class="card need"><div class="who">'+(x.p.sensitive?'🔒 ':'')+esc(x.p.name)+' · '+esc(x.a.branch)+'</div><div class="what">Wants to run:</div><code class="cmd">'+esc(String(x.a.req.text).replace(/^Run: /,''))+'</code>'
-        +(x.p.sensitive?'<div class="preview">Sensitive project — answer on your computer.</div>':'<div class="btns"><button class="btn go" data-do="allow" data-p="'+x.p.id+'" data-id="'+esc(x.a.req.id)+'">Allow</button><button class="btn no" data-do="deny" data-p="'+x.p.id+'" data-id="'+esc(x.a.req.id)+'">Deny</button></div>')+'</div>'});
+        +('<div class="btns"><button class="btn go" data-do="allow" data-p="'+x.p.id+'" data-id="'+esc(x.a.req.id)+'">Allow</button><button class="btn no" data-do="deny" data-p="'+x.p.id+'" data-id="'+esc(x.a.req.id)+'">Deny</button></div>')+'</div>'});
       props.forEach(function(p){h+='<button class="card need proj" data-do="open" data-to="p/'+p.id+'"><div class="row"><b>'+esc(p.name)+'</b><span class="chev">›</span></div><div class="what">The PM proposed '+p.proposals+' thing'+(p.proposals>1?'s':'')+' for you to approve</div></button>'})}
     h+='<div class="sec">Projects</div>';
     S.projects.forEach(function(p){
@@ -218,7 +218,7 @@
       if(e.from==='boss')h+='<div class="b me md">'+md(e.text)+'<span class="t">'+(e.phone?'📱 ':'')+hhmm(e.t)+'</span></div>';
       else if(e.from==='pm')h+='<div class="b pm md">'+md(e.text)+'<span class="t">'+hhmm(e.t)+'</span></div>';
       else if(e.from==='note')h+='<div class="note">'+esc(e.text)+'</div>';
-      else if(e.from==='card')h+=cardHtml(e.card,p.id,p.sensitive)});
+      else if(e.from==='card')h+=cardHtml(e.card,p.id,false)});
     pending.filter(function(x){return x.key==='project'+p.id}).forEach(function(x){h+='<div class="b me pending">'+esc(x.text)+'<span class="t">sending…</span></div>'});
     if(p.pm.status==='thinking'||pending.some(function(x){return x.key==='project'+p.id}))h+='<div class="typing"><i></i><i></i><i></i> PM is thinking</div>';
     return h+'</div>'}
@@ -227,11 +227,11 @@
     var h='';p.agents.forEach(function(a){
       h+='<div class="card"><button class="ag" data-do="open" data-to="a/'+p.id+'/'+encodeURIComponent(a.branch)+'"><span class="st" style="background:'+(COL[a.status]||'var(--idle)')+'"></span><div><b>'+esc(a.branch)+'</b>'+(a.role==='qa'?' <span class="pill">tests</span>':'')
         +'<small>'+esc(TXT[a.status]||a.status)+(a.status==='paused'&&a.pauseUntil?' until '+hhmm(a.pauseUntil):'')+(a.stalled?' · may be stuck':'')+(a.task&&a.task!==TXT[a.status]&&a.task!=='Finished'?' · '+esc(a.task):'')+'</small></div><span class="chev" style="color:var(--dim)">›</span></button>'
-        +(a.req?'<code class="cmd">'+esc(String(a.req.text).replace(/^Run: /,''))+'</code>'+(p.sensitive?'':'<div class="btns"><button class="btn go" data-do="allow" data-p="'+p.id+'" data-id="'+esc(a.req.id)+'">Allow</button><button class="btn no" data-do="deny" data-p="'+p.id+'" data-id="'+esc(a.req.id)+'">Deny</button></div>'):'')+'</div>'});
+        +(a.req?'<code class="cmd">'+esc(String(a.req.text).replace(/^Run: /,''))+'</code>'+('<div class="btns"><button class="btn go" data-do="allow" data-p="'+p.id+'" data-id="'+esc(a.req.id)+'">Allow</button><button class="btn no" data-do="deny" data-p="'+p.id+'" data-id="'+esc(a.req.id)+'">Deny</button></div>'):'')+'</div>'});
     return h}
   function agentHtml(p){
     if(!AGENT)return '<div class="empty">Loading…</div>';
-    var a=AGENT,ro=a.sensitive,h='<div class="card"><div class="kv"><span>Status</span><b style="color:'+(COL[a.status]||'inherit')+'">'+esc(TXT[a.status]||a.status)+'</b>'
+    var a=AGENT,ro=false,h='<div class="card"><div class="kv"><span>Status</span><b style="color:'+(COL[a.status]||'inherit')+'">'+esc(TXT[a.status]||a.status)+'</b>'
       +(a.ahead?'<span>Commits</span><b>'+a.ahead+'</b>':'')+(a.review?'<span>Review</span><b>'+esc(a.review.status==='running'?'in progress':a.review.verdict==='approve'&&!a.review.issues?'approved':a.review.issues?a.review.issues+' issue(s) open':a.review.status)+'</b>':'')
       +(a.queued?'<span>Autopilot</span><b>'+esc(a.queued)+'</b>':'')+(a.error&&a.status==='idle'?'<span>Stopped</span><b>'+esc(a.error)+'</b>':'')+'</div>';
     var b='';
@@ -264,7 +264,7 @@
       html=route.tab==='team'?teamHtml(p):chatHtml(p);if(route.tab==='chat'&&CHAT)markSeen(p.id,p.pm.lastId)}
     else{setTop(route.branch,p.name,true);$('#tabs').style.display='none';html=agentHtml(p)}
     var chatty=route.screen==='agent'||(route.screen==='project'&&route.tab==='chat');
-    var ro=p&&p.sensitive&&chatty;
+    var ro=false; // every project can be worked on from the phone
     $('#composer').style.display=chatty&&!ro?'flex':'none';$('#ro').style.display=ro?'block':'none';
     if(ro)$('#ro').textContent='Sensitive project: from the phone you can watch it and stop agents. Messages and approvals are on your computer.';
     ta.placeholder=route.screen==='agent'?'Message '+route.branch+'…':'Message the PM…';

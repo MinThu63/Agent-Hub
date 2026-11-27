@@ -4,8 +4,8 @@
 //  - Every request needs the pairing token from the link you opened once on your phone (only its hash is stored).
 //    Wrong tokens are rate-limited and the address is locked out after repeated failures.
 //  - Host and Origin headers must match the address itself (no DNS rebinding, no other website can call it).
-//  - Only a few actions exist: talk to a PM, answer approvals, stop agents, stop everything. Sensitive projects are
-//    view-only from the phone (stopping still works, because stopping is always safe).
+//  - Only a few actions exist: talk to a PM, approve plans and proposed actions, answer agents' requests, message,
+//    stop everything. That works on every project, sensitive ones too (the boss asked for it); settings never.
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -29,7 +29,8 @@ export function remoteAction(body, project) {
   if (t === 'stop_all') return { type: 'hub_stop_all', by: 'remote' };
   if (!project) throw new Error('Unknown project');
   if (t === 'stop') return { type: 'stop', branch: String(body.branch || ''), by: 'remote' };
-  if (project.sensitive) throw new Error('This is a sensitive project: from the phone you can watch it and stop agents, but not approve or instruct. Use the desktop.');
+  // Every project, sensitive ones included, can be worked on from the phone (the boss's choice). A sensitive project
+  // keeps its other protections: sandbox, every command asks, nothing merges or pushes by itself.
   // Working with one agent: a message, resume, a review, or merging its branch (the merge gate still decides).
   const br = String(body.branch || '');
   if (['agent_send', 'resume', 'review', 'merge'].includes(t) && branchProblem(br, '')) throw new Error('Unknown branch');

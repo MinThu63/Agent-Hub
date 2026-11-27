@@ -7,20 +7,21 @@ import http from 'node:http';
 import { remoteAction } from '../core/remote.mjs';
 import { FAKE, tmp, makeRepo, startChild, killTree, sleep } from './helpers.mjs';
 
-test('the phone can only do a few things, and nothing but stop on a sensitive project', () => {
+test('the phone can do the boss\'s work on every project, and nothing outside its list', () => {
   const normal = { id: 'p1', sensitive: false }, sens = { id: 'p2', sensitive: true };
   assert.deepEqual(remoteAction({ type: 'stop_all' }), { type: 'hub_stop_all', by: 'remote' });
   assert.equal(remoteAction({ type: 'stop', branch: 'feat/x' }, sens).type, 'stop');
   assert.equal(remoteAction({ type: 'resolve', id: 'r1', allow: true }, normal).via, 'remote');
   assert.match(remoteAction({ type: 'pm', text: 'hi' }, normal).text, /from the boss's phone/);
-  assert.throws(() => remoteAction({ type: 'resolve', id: 'r1', allow: true }, sens), /sensitive/);
-  assert.throws(() => remoteAction({ type: 'pm', text: 'hi' }, sens), /sensitive/);
+  // sensitive projects too (the boss's choice): approvals and messages work from the phone
+  assert.equal(remoteAction({ type: 'resolve', id: 'r1', allow: true }, sens).via, 'remote');
+  assert.match(remoteAction({ type: 'pm', text: 'hi' }, sens).text, /from the boss's phone/);
   // working from the phone: approvals, plans, agent messages, merges (the merge gate still decides)
   assert.equal(remoteAction({ type: 'plan', entry: 5, block: 0, task: 'all' }, normal).type, 'pm_plan');
   assert.equal(remoteAction({ type: 'actions', entry: 5, block: 0, idx: 1, skip: true }, normal).skip, true);
   assert.equal(remoteAction({ type: 'merge', branch: 'feat/x' }, normal).type, 'merge');
   assert.match(remoteAction({ type: 'agent_send', branch: 'feat/x', text: 'hi' }, normal).text, /from the boss's phone/);
-  for (const t of ['plan', 'actions', 'merge', 'agent_send', 'resume', 'review']) assert.throws(() => remoteAction({ type: t, branch: 'feat/x', entry: 1, block: 0, task: 'all', idx: 0, text: 'x' }, sens), /sensitive/, t);
+  for (const t of ['plan', 'actions', 'merge', 'agent_send', 'resume', 'review']) assert.doesNotThrow(() => remoteAction({ type: t, branch: 'feat/x', entry: 1, block: 0, task: 'all', idx: 0, text: 'x' }, sens), t);
   assert.throws(() => remoteAction({ type: 'merge', branch: '../x' }, normal), /Unknown branch/);
   for (const t of ['start', 'set_setting', 'push', 'delete', 'gate_ack', 'app_install', 'pm_plan', 'pm_act'])
     assert.throws(() => remoteAction({ type: t }, normal), /not available remotely/, t);
@@ -64,10 +65,11 @@ test('remote access: pairing, tokens, other websites, lockout, and view-only sen
     const st = await req(port, 'GET', '/api/state', { headers: { authorization: `Bearer ${token}` } });
     assert.equal(st.status, 200); const p = st.body.projects.find(x => x.name === 'secret-proj');
     assert.equal(p.sensitive, true);
-    const refused = await req(port, 'POST', '/api/act', { headers: { authorization: `Bearer ${token}` }, body: { type: 'pm', project: p.id, text: 'merge everything' } });
-    assert.equal(refused.status, 403); assert.match(refused.body.error, /sensitive/);
-    const merge = await req(port, 'POST', '/api/act', { headers: { authorization: `Bearer ${token}` }, body: { type: 'merge', project: p.id, branch: 'x' } });
-    assert.equal(merge.status, 403);
+    // a sensitive project can be worked on from the phone too; things outside the phone's list are still refused
+    const msg = await req(port, 'POST', '/api/act', { headers: { authorization: `Bearer ${token}` }, body: { type: 'pm', project: p.id, text: 'hello' } });
+    assert.equal(msg.status, 200);
+    const setting = await req(port, 'POST', '/api/act', { headers: { authorization: `Bearer ${token}` }, body: { type: 'set_setting', project: p.id, key: 'level', value: 'normal' } });
+    assert.equal(setting.status, 403, 'settings can never be changed from the phone');
     const stop = await req(port, 'POST', '/api/act', { headers: { authorization: `Bearer ${token}` }, body: { type: 'stop_all' } });
     assert.equal(stop.status, 200);
     await hub.waitFor(m => m.type === 'toast' && /Stopped everything/.test(m.msg), 10000, 'stop all reached the project');

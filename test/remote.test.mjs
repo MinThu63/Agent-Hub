@@ -15,7 +15,14 @@ test('the phone can only do a few things, and nothing but stop on a sensitive pr
   assert.match(remoteAction({ type: 'pm', text: 'hi' }, normal).text, /from the boss's phone/);
   assert.throws(() => remoteAction({ type: 'resolve', id: 'r1', allow: true }, sens), /sensitive/);
   assert.throws(() => remoteAction({ type: 'pm', text: 'hi' }, sens), /sensitive/);
-  for (const t of ['merge', 'start', 'set_setting', 'push', 'delete', 'gate_ack', 'app_install'])
+  // working from the phone: approvals, plans, agent messages, merges (the merge gate still decides)
+  assert.equal(remoteAction({ type: 'plan', entry: 5, block: 0, task: 'all' }, normal).type, 'pm_plan');
+  assert.equal(remoteAction({ type: 'actions', entry: 5, block: 0, idx: 1, skip: true }, normal).skip, true);
+  assert.equal(remoteAction({ type: 'merge', branch: 'feat/x' }, normal).type, 'merge');
+  assert.match(remoteAction({ type: 'agent_send', branch: 'feat/x', text: 'hi' }, normal).text, /from the boss's phone/);
+  for (const t of ['plan', 'actions', 'merge', 'agent_send', 'resume', 'review']) assert.throws(() => remoteAction({ type: t, branch: 'feat/x', entry: 1, block: 0, task: 'all', idx: 0, text: 'x' }, sens), /sensitive/, t);
+  assert.throws(() => remoteAction({ type: 'merge', branch: '../x' }, normal), /Unknown branch/);
+  for (const t of ['start', 'set_setting', 'push', 'delete', 'gate_ack', 'app_install', 'pm_plan', 'pm_act'])
     assert.throws(() => remoteAction({ type: t }, normal), /not available remotely/, t);
 });
 
@@ -77,5 +84,33 @@ test('remote access: pairing, tokens, other websites, lockout, and view-only sen
     await sleep(300); await assert.rejects(req(port, 'GET', '/'), 'off again: nothing listens');
     const audit = fs.readFileSync(path.join(data, 'remote-audit.jsonl'), 'utf8');
     assert.match(audit, /remote_on/); assert.match(audit, /remote_denied/); assert.match(audit, /remote_action/); assert.match(audit, /remote_off/);
+  } finally { killTree(hub); }
+});
+
+test('working from the phone: chat with the PM, approve its plan, open an agent, merge', { timeout: 120000 }, async () => {
+  const data = tmp('data'), port = 47000 + Math.floor(Math.random() * 900);
+  fs.writeFileSync(path.join(data, 'remote.json'), JSON.stringify({ enabled: false, tokenHash: '', port }));
+  const hub = startChild('hub.mjs', [], data, { AGENT_HUB_ENGINE: FAKE, AGENT_HUB_REMOTE_TEST_BIND: '127.0.0.1' });
+  try {
+    await hub.waitFor(m => m.type === 'projects');
+    hub.send({ type: 'hub_add', path: makeRepo(), name: 'shop' });
+    const added = await hub.waitFor(m => m.type === 'hub_added');
+    await hub.waitFor(m => m.type === 'state' && m.project === added.id, 30000);
+    hub.send({ type: 'set_setting', key: 'autopilot', value: false, project: added.id });
+    hub.send({ type: 'hub_remote_enable' });
+    const token = (await hub.waitFor(m => m.type === 'remote' && m.link, 15000)).link.split('#t=')[1];
+    const H = { authorization: `Bearer ${token}` };
+    const plan = { summary: 's', output: 'o', tasks: [{ id: 't1', branch: 'feat/page', title: 'Page', prompt: 'WRITE page.html a page for the shop' }] };
+    assert.equal((await req(port, 'POST', '/api/act', { headers: H, body: { type: 'pm', project: added.id, text: 'PLAN ' + JSON.stringify(plan) } })).status, 200);
+    let chat; for (let i = 0; i < 40; i++) { chat = (await req(port, 'GET', `/api/chat?project=${added.id}`, { headers: H })).body; if (chat.items.some(e => e.from === 'card')) break; await sleep(300); }
+    assert.ok(chat.items.some(e => e.from === 'boss' && e.phone && /^PLAN /.test(e.text)), 'my own message is in the chat, marked as from the phone');
+    const card = chat.items.find(e => e.from === 'card').card;
+    assert.equal(card.type, 'plan'); assert.equal(card.tasks[0].id, 't1');
+    assert.equal((await req(port, 'POST', '/api/act', { headers: H, body: { type: 'plan', project: added.id, entry: card.entry, block: card.block, task: 'all' } })).status, 200);
+    let ag; for (let i = 0; i < 60; i++) { const r = await req(port, 'GET', `/api/agent?project=${added.id}&branch=feat/page`, { headers: H }); if (r.status === 200 && r.body.status === 'done') { ag = r.body; break; } await sleep(300); }
+    assert.ok(ag, 'the agent started from the phone and finished'); assert.ok(ag.items.some(e => e.from === 'agent'));
+    assert.equal((await req(port, 'POST', '/api/act', { headers: H, body: { type: 'merge', project: added.id, branch: 'feat/page' } })).status, 200);
+    let merged = 0; for (let i = 0; i < 40 && !merged; i++) { merged = (await req(port, 'GET', '/api/state', { headers: H })).body.projects[0].merged; await sleep(300); }
+    assert.equal(merged, 1, 'merged from the phone (through the merge gate)');
   } finally { killTree(hub); }
 });

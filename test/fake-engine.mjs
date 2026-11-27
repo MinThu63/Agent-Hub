@@ -32,7 +32,7 @@ export function query({ prompt, options = {} }) {
         yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: sid }; return;
       }
       for (const line of text.split('\n')) {
-        const [cmd, ...rest] = line.trim().split(' '); const arg = rest.join(' ');
+        const [cmd, ...rest] = line.trim().replace(/^\[[^\]]*\]\s*/, '').split(' '); const arg = rest.join(' '); // a leading tag like "[from the boss's phone]" is ignored
         if (cmd === 'WRITE') {
           const [file, ...body] = rest; yield toolUse('Write', { file_path: file, content: body.join(' ') });
           const ok = options.permissionMode === 'acceptEdits' ? { behavior: 'allow' } : await options.canUseTool('Write', { file_path: file, content: body.join(' ') }, { signal });

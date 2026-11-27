@@ -10,6 +10,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { branchProblem } from './plan.mjs';
 
 const run = promisify(execFile);
 export const newToken = () => crypto.randomBytes(32).toString('base64url');
@@ -29,8 +30,29 @@ export function remoteAction(body, project) {
   if (!project) throw new Error('Unknown project');
   if (t === 'stop') return { type: 'stop', branch: String(body.branch || ''), by: 'remote' };
   if (project.sensitive) throw new Error('This is a sensitive project: from the phone you can watch it and stop agents, but not approve or instruct. Use the desktop.');
+  // Working with one agent: a message, resume, a review, or merging its branch (the merge gate still decides).
+  const br = String(body.branch || '');
+  if (['agent_send', 'resume', 'review', 'merge'].includes(t) && branchProblem(br, '')) throw new Error('Unknown branch');
+  if (t === 'agent_send') { const text = String(body.text || '').trim().slice(0, 4000); if (!text) throw new Error('Empty message'); return { type: 'send', branch: br, text: `[from the boss's phone] ${text}`, by: 'remote' }; }
+  if (t === 'resume') return { type: 'resume', branch: br, text: String(body.text || '').slice(0, 2000), by: 'remote' };
+  if (t === 'review') return { type: 'review', branch: br, by: 'remote' };
+  if (t === 'merge') return { type: 'merge', branch: br, by: 'remote' };
   if (t === 'pm') { const text = String(body.text || '').trim().slice(0, 4000); if (!text) throw new Error('Empty message'); return { type: 'send', branch: '@pm', text: `[from the boss's phone] ${text}`, by: 'remote' }; }
   if (t === 'resolve') return { type: 'resolve', id: String(body.id || ''), allow: body.allow === true, via: 'remote' };
+  // The PM's proposals: approve or dismiss a plan (all tasks or one), approve or skip proposed actions (all or one).
+  // Merges still go through the merge gate in code, exactly as from the desktop.
+  const num = v => Number.isInteger(v) && v >= 0 && v < 1e9 ? v : null;
+  if (t === 'plan') {
+    const entry = num(body.entry), block = num(body.block); if (entry === null || block === null) throw new Error('Bad plan');
+    if (body.dismiss === true) return { type: 'pm_plan', entry, block, dismiss: true, by: 'remote' };
+    const task = body.task === 'all' ? 'all' : String(body.task || '').slice(0, 20); if (!task) throw new Error('Bad task');
+    return { type: 'pm_plan', entry, block, task, by: 'remote' };
+  }
+  if (t === 'actions') {
+    const entry = num(body.entry), block = num(body.block); if (entry === null || block === null) throw new Error('Bad actions');
+    const idx = body.idx === 'all' ? 'all' : num(body.idx); if (idx === null) throw new Error('Bad action');
+    return { type: 'pm_act', entry, block, idx, skip: body.skip === true, by: 'remote' };
+  }
   throw new Error('That action is not available remotely');
 }
 
@@ -60,6 +82,16 @@ export function startRemote(opts) {
       }
       fails.delete(who);
       if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, opts.getState());
+      // One project's conversation with its PM (the boss's messages, the PM's replies, notes, plans and actions as cards).
+      if (req.method === 'GET' && url.pathname === '/api/chat') {
+        const chat = opts.getChat?.(url.searchParams.get('project') || '');
+        return chat ? json(res, 200, chat) : json(res, 404, { error: 'Unknown project' });
+      }
+      // One agent: its conversation (instructions, replies, actions it took, approvals), status and merge readiness.
+      if (req.method === 'GET' && url.pathname === '/api/agent') {
+        const ag = opts.getAgent?.(url.searchParams.get('project') || '', url.searchParams.get('branch') || '');
+        return ag ? json(res, 200, ag) : json(res, 404, { error: 'Unknown agent' });
+      }
       if (req.method === 'POST' && url.pathname === '/api/act') {
         let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) return json(res, 413, { error: 'Too large' }); }
         let body; try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'Bad request' }); }

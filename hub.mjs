@@ -261,7 +261,7 @@ async function restartRemote() {
   if (!remoteCfg.enabled || !remoteCfg.tokenHash) return;
   remoteIp = process.env.AGENT_HUB_REMOTE_TEST_BIND || await tailscaleIp(); // the test override binds to 127.0.0.1
   if (!remoteIp) throw new Error('Tailscale is not running or not signed in on this computer. Start Tailscale, then try again.');
-  remoteSrv = await startRemote({ ip: remoteIp, port: remoteCfg.port, tokenHash: remoteCfg.tokenHash, page: REMOTE_PAGE, csp: REMOTE_CSP, getState: remoteState, act: remoteAct, log: remoteLog });
+  remoteSrv = await startRemote({ ip: remoteIp, port: remoteCfg.port, tokenHash: remoteCfg.tokenHash, page: REMOTE_PAGE, csp: REMOTE_CSP, getState: remoteState, getChat: remoteChat, getAgent: remoteAgent, act: remoteAct, log: remoteLog });
 }
 async function remoteInfo() { return { type: 'remote', enabled: !!remoteCfg.enabled && !!remoteSrv, ip: remoteIp || await tailscaleIp(), port: remoteCfg.port, tailscale: !!(remoteIp || await tailscaleIp()) }; }
 // What the phone sees: a summary only (no code, no diffs, no file contents).
@@ -271,11 +271,47 @@ function remoteState() {
     const st = p.state || {}; if (st.plan?.status === 'rejected') limit = Math.max(limit, st.plan.resetsAt || 0);
     const pmLog = st.pm?.log || [];
     return { id: p.id, name: p.name, online: p.status === 'online', sensitive: !st.settings || st.settings.level === 'sensitive', // not loaded yet: treated as sensitive (view-only) until it is
-      agents: (st.worktrees || []).filter(w => w.agent).map(w => ({ branch: w.br, status: w.agent.status, task: String(w.agent.task || '').slice(0, 140), req: w.agent.req ? { id: w.agent.req.id, text: String(w.agent.req.text || '').slice(0, 300) } : null })),
-      pm: { status: st.pm ? ({ running: 'thinking…', paused: 'paused' }[st.pm.status] || 'ready') : 'not started', last: pmLog.filter(e => e.kind === 'text' && e.text).slice(-3).map(e => String(e.text).slice(0, 400)) },
+      agents: (st.worktrees || []).filter(w => w.agent).map(w => ({ branch: w.br, status: w.agent.status, role: w.agent.role || 'builder', stalled: !!w.agent.stalled, pauseUntil: w.agent.pauseUntil || 0, task: String(w.agent.task || '').slice(0, 200), req: w.agent.req ? { id: w.agent.req.id, text: String(w.agent.req.text || '').slice(0, 400) } : null })),
+      merged: (st.merged || []).length,
+      pm: (() => { const last = pmLog.filter(e => (e.kind === 'text' && e.text) || e.kind === 'user').slice(-1)[0];
+        return { status: st.pm ? ({ running: 'thinking', paused: 'paused' }[st.pm.status] || 'ready') : 'not started', lastId: pmLog.length ? pmLog[pmLog.length - 1].id : 0,
+          preview: last ? `${last.kind === 'user' ? 'You: ' : ''}${String(last.text).replace(/^\[from the boss's phone\] /, '').replace(/[`*#>_]/g, '').replace(/\s+/g, ' ').slice(0, 160)}` : '' }; })(),
       proposals: pmLog.reduce((n, e) => n + (e.blocks || []).reduce((k, b) => k + (b.type === 'plan' && !b.dismissed ? b.tasks.filter(t => t.state === 'todo' && !t.approved).length : b.type === 'actions' ? b.items.filter(i => i.status === 'proposed').length : 0), 0), 0) };
   });
   return { projects: list, limit };
+}
+// The PM conversation of one project, for the phone: full texts (no code, no diffs), newest last.
+function remoteChat(projectId) {
+  const p = projects.get(projectId); if (!p) return null;
+  const st = p.state || {}, log = st.pm?.log || [];
+  const items = [];
+  for (const e of log.slice(-80)) {
+    if (e.kind === 'user') items.push({ id: e.id, t: e.t, from: 'boss', phone: /^\[from the boss's phone\] /.test(e.text), text: String(e.text || '').replace(/^\[from the boss's phone\] /, '').slice(0, 6000) });
+    else if (e.kind === 'text') {
+      if (e.text) items.push({ id: e.id, t: e.t, from: 'pm', text: String(e.text).slice(0, 8000) });
+      for (const [bi, b] of (e.blocks || []).entries()) {
+        if (b.type === 'plan') items.push({ id: e.id + '-p' + bi, t: e.t, from: 'card', card: { type: 'plan', entry: e.id, block: bi, summary: b.summary || '', output: b.output || '', dismissed: !!b.dismissed,
+          tasks: (b.tasks || []).map(t => ({ id: t.id, title: t.title, branch: t.branch, state: t.state || 'todo', approved: !!t.approved, blocked: !!t.blocked, queued: !!t.queued, after: t.after || [], role: t.role || 'builder', error: t.error || '' })) } });
+        else if (b.type === 'actions') items.push({ id: e.id + '-a' + bi, t: e.t, from: 'card', card: { type: 'actions', entry: e.id, block: bi, items: (b.items || []).map(i => ({ do: i.do, branch: i.branch, why: i.why || '', status: i.status, note: i.note || '' })) } });
+      }
+    } else if (e.kind === 'note') items.push({ id: e.id, t: e.t, from: 'note', text: String(e.text || '').slice(0, 1500) });
+  }
+  return { project: p.id, name: p.name, sensitive: !st.settings || st.settings.level === 'sensitive', pm: st.pm ? st.pm.status : 'none', items };
+}
+// One agent for the phone: what it was asked, what it said and did (tool steps as short lines), and what is pending.
+function remoteAgent(projectId, branch) {
+  const p = projects.get(projectId); if (!p) return null;
+  const w = (p.state?.worktrees || []).find(x => x.br === branch && x.agent); if (!w) return null;
+  const a = w.agent, items = [];
+  for (const e of (a.log || []).slice(-120)) {
+    const kind = { user: 'boss', text: 'agent', note: 'note', tool: 'tool', ask: 'ask', sub: 'tool' }[e.kind]; if (!kind) continue;
+    items.push({ id: e.id, t: e.t, from: kind, text: String(e.text || '').replace(/^\[from the boss's phone\] /, '').slice(0, kind === 'tool' ? 200 : 6000), res: e.res || '' });
+  }
+  const rv = a.review;
+  return { project: p.id, projectName: p.name, branch, status: a.status, role: a.role || 'builder', task: String(a.task || '').slice(0, 200), prompt: String(a.prompt || '').slice(0, 3000),
+    error: a.error || '', req: a.req ? { id: a.req.id, text: String(a.req.text || '').slice(0, 600) } : null, ahead: w.ahead || 0, merged: !!w.merged, queued: a.queued || '',
+    review: rv ? { status: rv.status, verdict: rv.verdict || '', summary: String(rv.summary || '').slice(0, 600), issues: (rv.comments || []).filter(c => c.status === 'open' && c.sev === 'issue').length } : null,
+    sensitive: !p.state?.settings || p.state.settings.level === 'sensitive', items };
 }
 function remoteAct(projectId, msg) {
   if (msg.type === 'hub_stop_all') { for (const pr of projects.values()) toChild(pr, { type: 'stop_all', by: 'remote' }); return; }

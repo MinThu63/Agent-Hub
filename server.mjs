@@ -1368,6 +1368,8 @@ const checkBudget = () => { if (budgetHit()) throw new Error(`Token budget reach
 
 async function action(msg) {
   const { type, branch } = msg;
+  // From the phone, a sensitive project can only be watched and stopped (checked here too, not only in the hub).
+  if ((msg.by === 'remote' || msg.via === 'remote') && sensitive() && !['stop', 'stop_all'].includes(type)) throw new Error('This is a sensitive project: from the phone you can only watch it and stop agents.');
   switch (type) {
     case 'run_tests': return runTests(branch);
     case 'preview': return startPreview(branch);
@@ -1404,20 +1406,24 @@ async function action(msg) {
     case 'review_dismiss': return reviewComments(branch, 'dismiss', msg.ids ?? 'all');
     // The boss approves what the PM proposed. Nothing the PM writes runs without one of these.
     case 'pm_plan': {
+      if (msg.by === 'remote' && sensitive()) throw new Error('This is a sensitive project: approve on the desktop.');
       const b = pm?.log.find(e => e.id === msg.entry)?.blocks?.[msg.block];
       if (!b || b.type !== 'plan') throw new Error('That plan is no longer available');
+      events.add({ kind: 'approve_plan', task: msg.dismiss ? '(dismissed)' : msg.task, tasks: b.tasks.length, by: msg.by || 'desktop' });
       if (msg.dismiss) { b.dismissed = true; return; }
       for (const t of b.tasks) if (msg.task === 'all' || t.id === msg.task) { t.approved = true; t.error = ''; }
       return tickPlans();
     }
     case 'pm_act': {
+      if (msg.by === 'remote' && sensitive()) throw new Error('This is a sensitive project: approve on the desktop.');
       const b = pm?.log.find(e => e.id === msg.entry)?.blocks?.[msg.block];
       if (!b || b.type !== 'actions') throw new Error('Those actions are no longer available');
       const todo = b.items.filter((it, i) => it.status === 'proposed' && (msg.idx === 'all' || msg.idx === i));
+      events.add({ kind: msg.skip ? 'skip_actions' : 'approve_actions', items: todo.map(i => `${i.do} ${i.branch}`), by: msg.by || 'desktop' });
       for (const it of todo) {
         if (msg.skip) { it.status = 'skipped'; continue; }
         try {
-          if (it.do === 'merge') await action({ type: 'merge', branch: it.branch });
+          if (it.do === 'merge') await action({ type: 'merge', branch: it.branch, by: msg.by || 'desktop' });
           else if (it.do === 'tell') sendToAgent(it.branch, it.text);
           else if (it.do === 'review') await startReview(it.branch, it.agent);
           else if (it.do === 'resume') resumeAgent(it.branch, it.text);

@@ -35,10 +35,13 @@ function killTree(p) {
 // Every TCP port the process or any of its child processes is listening on.
 function listeningPorts(rootPid) {
   if (process.platform === 'win32') {
+    // Windows reuses process numbers, and a process keeps its parent's number after that parent is gone. So a "child"
+    // only counts if it started after its parent (otherwise unrelated programs get counted as ours).
     const ps = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'], { encoding: 'utf8', maxBuffer: 32 << 20 }));
+      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{n='T';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress"], { encoding: 'utf8', maxBuffer: 32 << 20 }));
+    const started = new Map(ps.map(p => [p.ProcessId, Number(p.T)]));
     const tree = new Set([rootPid]); let grew = true;
-    while (grew) { grew = false; for (const p of ps) if (tree.has(p.ParentProcessId) && !tree.has(p.ProcessId)) { tree.add(p.ProcessId); grew = true; } }
+    while (grew) { grew = false; for (const p of ps) if (tree.has(p.ParentProcessId) && !tree.has(p.ProcessId) && Number(p.T) >= (started.get(p.ParentProcessId) || 0)) { tree.add(p.ProcessId); grew = true; } }
     const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8' }) + execFileSync('netstat', ['-ano', '-p', 'TCPv6'], { encoding: 'utf8' });
     return out.split(/\r?\n/).map(l => l.trim().split(/\s+/)).filter(c => c[0]?.startsWith('TCP') && c[3] === 'LISTENING' && tree.has(Number(c[4]))).map(c => c[1]);
   }

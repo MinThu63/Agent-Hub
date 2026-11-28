@@ -280,6 +280,12 @@ async function tailscaleCert() {
   }
   return { dns, renewed: need, tls: { cert: fs.readFileSync(cf), key: fs.readFileSync(kf) } };
 }
+// While on the plain address, look every 10 minutes whether HTTPS got switched on in Tailscale, and move over by itself.
+setInterval(async () => {
+  if (!remoteSrv || remoteDns || process.env.AGENT_HUB_REMOTE_TEST_BIND) return;
+  const c = await tailscaleCert().catch(() => null);
+  if (c?.tls) { await restartRemote().catch(e => console.error('remote https:', e.message)); broadcast({ type: 'toast', msg: 'Remote access moved to the secure address ' + remoteBase() + ' — open a new pairing link on your phone (Settings → Remote access → New link).' }); broadcast(await remoteInfo()); }
+}, 10 * 60 * 1000).unref();
 setInterval(async () => { // renew the certificate in time (they last 90 days)
   if (!remoteSrv || !remoteDns) return;
   const c = await tailscaleCert().catch(() => null); if (c?.tls && c.renewed) restartRemote().catch(e => console.error('remote renew:', e.message));

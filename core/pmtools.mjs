@@ -28,9 +28,12 @@ export function pmTools(fns) {
     { name: 'propose_actions', description: 'Propose actions on existing worker branches (merge, tell, stop, review, resume, resolve). The boss approves them in the app.',
       schema: { actions: z.array(action).min(1).max(10) },
       handler: d => fns.proposeActions(d) },
+    { name: 'save_lesson', description: 'Save one short lesson for next time (what to do differently), after something went wrong or the boss corrected you. It is given to you and to every worker from now on; the boss can edit or delete it.',
+      schema: { text: z.string().min(8).max(300).describe('One specific, actionable sentence, e.g. "Run npm ci before the tests in this project; they fail without it."'), scope: z.enum(['project', 'all']).optional().describe('"all" only if it is true for every project') },
+      handler: d => fns.saveLesson ? fns.saveLesson(d.text, d.scope) : { text: 'Lessons are not available.', isError: true } },
     { name: 'get_status', description: 'The live status of every worker, review, merge gate and the merge queue. The same block is attached to every message; call this to refresh it.',
       schema: {},
       handler: async () => ({ text: await fns.status() }) },
   ];
 }
-export const PM_TOOL_NAMES = ['mcp__hub__propose_plan', 'mcp__hub__propose_actions', 'mcp__hub__get_status'];
+export const PM_TOOL_NAMES = ['mcp__hub__propose_plan', 'mcp__hub__propose_actions', 'mcp__hub__save_lesson', 'mcp__hub__get_status'];

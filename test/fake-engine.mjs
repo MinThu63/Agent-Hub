@@ -48,6 +48,8 @@ export function query({ prompt, options = {} }) {
           yield { type: 'rate_limit_event', session_id: sid, rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 2, rateLimitType: 'five_hour', utilization: 1 } };
           return;
         } else if (cmd === 'FAIL') { yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: arg, session_id: sid }; said.length = 0; said.push('__failed'); break; }
+        else if (cmd === 'LESSON' && tools.save_lesson) { const r = await tools.save_lesson({ text: arg }); said.push(`${r.isError ? 'TOOL ERROR' : 'TOOL OK'}: ${r.content[0].text}`); }
+        else if (cmd === 'SHOW_INSTRUCTIONS') said.push('INSTRUCTIONS: ' + String(options.systemPrompt?.append || 'none').replace(/\n/g, ' | '));
         else if ((cmd === 'PLAN' || cmd === 'ACTIONS') && tools[cmd === 'PLAN' ? 'propose_plan' : 'propose_actions']) {
           yield toolUse(cmd === 'PLAN' ? 'mcp__hub__propose_plan' : 'mcp__hub__propose_actions', {});
           const r = await tools[cmd === 'PLAN' ? 'propose_plan' : 'propose_actions'](JSON.parse(arg));

@@ -14,6 +14,7 @@ import { isSelfRepo, buildRelease, listReleases } from './core/release.mjs';
 import { startRemote, tailscaleIp, newToken, hashToken } from './core/remote.mjs';
 import { newVapidKeys, sendPush, validSubscription } from './core/webpush.mjs';
 import { notificationsFor } from './core/notify.mjs';
+import { summarize, groupBy, compareVersions, report } from './core/metrics.mjs';
 import { appCsp } from './lib.mjs';
 
 if (typeof process.send !== 'function') { console.error('Agent Hub runs inside the desktop app. Start it with: npm start'); process.exit(1); }
@@ -215,6 +216,7 @@ async function onAppMessage(m) {
     if (m.type === 'hub_remote_disable') { remoteCfg = { ...remoteCfg, enabled: false, tokenHash: '' }; saveRemote(); await stopRemote(); remoteLog({ kind: 'remote_off' }); broadcast(await remoteInfo()); return; }
     if (m.type === 'hub_crash') { crash(m.where || 'app', m.text || ''); return; }
     if (m.type === 'hub_releases') { broadcast(releaseInfo()); return; }
+    if (m.type === 'hub_retro') { try { const id = startRetro(m.by); broadcast({ type: 'toast', msg: 'Retrospective sent to the PM of Agent Hub\'s own project — it will look at the numbers and propose improvements for you to approve.' }); broadcast({ type: 'retro_started', project: id }); } catch (e) { broadcast({ type: 'toast', msg: e.message, error: true }); } return; }
     if (m.type === 'hub_release_build') { // build a release from Agent Hub's own project (the dev copy)
       const pr = projects.get(m.project);
       if (!pr || !isSelfRepo(pr.path)) return broadcast({ type: 'toast', msg: 'Releases can only be built from Agent Hub\'s own project.', error: true });
@@ -386,7 +388,49 @@ function remoteAct(projectId, msg) {
 }
 
 // ---------- releases and crash reports (self-improvement) ----------
-const releaseInfo = () => ({ type: 'releases', current: process.env.AGENT_HUB_VERSION || '', list: listReleases(RELEASES).map(r => ({ version: r.version, commit: r.commit, builtAt: r.builtAt, good: r.good })), building: releasing,
+// ---------- learning across all projects (phase 9): task outcomes, per version, and the retrospective ----------
+function allOutcomes(sinceMs = 0) {
+  const out = [];
+  let files = []; try { files = fs.readdirSync(STORE_DIR).filter(f => /^outcomes-[0-9a-f]+\.jsonl$/.test(f)); } catch {}
+  for (const f of files) for (const line of String(fs.readFileSync(path.join(STORE_DIR, f), 'utf8')).split('\n')) { if (!line) continue; try { const o = JSON.parse(line); if ((o.endedAt || o.t || 0) >= sinceMs) out.push(o); } catch {} }
+  return out;
+}
+function recentCrashes(sinceMs) { try { return String(fs.readFileSync(CRASHES, 'utf8')).split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(c => c && c.t >= sinceMs); } catch { return []; } }
+// How each Agent Hub version did, and whether the installed one does clearly worse than the last good one before it.
+function versionStats() {
+  const cur = process.env.AGENT_HUB_VERSION || '', rels = listReleases(RELEASES), byV = new Map(groupBy(allOutcomes(), 'version').map(g => [g.key, g]));
+  const prevGood = rels.find(r => r.good && r.version !== cur && byV.has(r.version));
+  return { byVersion: [...byV.values()].filter(g => g.key !== '?').slice(-8), compare: compareVersions(byV.get(cur), prevGood ? byV.get(prevGood.version) : null), against: prevGood?.version || '' };
+}
+const RETRO_FILE = path.join(STORE_DIR, 'retro.json');
+function startRetro(by = 'desktop') {
+  const self = [...projects.values()].find(p => isSelfRepo(p.path));
+  if (!self) throw new Error('Add Agent Hub\'s own source folder as a project first: the retrospective is a conversation with its PM.');
+  const since = Date.now() - 30 * 864e5, outcomes = allOutcomes(since);
+  if (outcomes.length < 3) throw new Error(`Only ${outcomes.length} finished task(s) in the last 30 days — use Agent Hub a bit more first, so there is something to learn from.`);
+  const vs = versionStats();
+  const text = [
+    '[Retrospective — Agent Hub improving itself. Requested by the boss.]',
+    'Here is how Agent Hub did over the last 30 days, measured from its own logs across all projects:',
+    report(outcomes, recentCrashes(since)),
+    vs.compare.worse.length ? `Compared with version ${vs.against}, this version did worse: ${vs.compare.worse.join('; ')}.` : '',
+    '',
+    'You are the PM of Agent Hub\'s own code (this repository). Find the 1-3 changes that would most improve these numbers (fewer fix rounds, more first-try merges, fewer tokens per task, fewer times the boss has to step in, no crashes): better instructions for the PM or workers, better defaults, better checks, or code fixes. Read the relevant code first. Then propose them as ONE plan with propose_plan; every task must say how to check the improvement (a test where possible). Save general lessons with save_lesson (scope "all"). Keep it small and safe: the boss approves the plan, and a new version only reaches the installed app through a tested, health-checked release.',
+  ].filter(s => s !== '').join('\n');
+  if (!toChild(self, { type: 'send', branch: '@pm', text, by })) throw new Error('Agent Hub\'s own project isn\'t running right now.');
+  try { fs.writeFileSync(RETRO_FILE, JSON.stringify({ last: Date.now() })); } catch {}
+  return self.id;
+}
+// Once a week, a reminder (a notification, if the phone has them on) — the retrospective itself only runs when asked,
+// so it never spends the Claude allowance by surprise.
+setInterval(() => {
+  let last = 0; try { last = JSON.parse(fs.readFileSync(RETRO_FILE, 'utf8')).last || 0; } catch { try { fs.writeFileSync(RETRO_FILE, JSON.stringify({ last: Date.now() })); } catch {} return; }
+  if (Date.now() - last < 7 * 864e5 || allOutcomes(last).length < 3) return;
+  try { fs.writeFileSync(RETRO_FILE, JSON.stringify({ last: Date.now() - 6 * 864e5 })); } catch {} // remind again in a day if ignored
+  pushAll([{ title: 'Agent Hub: weekly check-up', body: 'There is enough new work to learn from. Run a retrospective from Settings → Releases in Agent Hub\'s own project.', url: '#', tag: 'retro', kind: 'retro' }]);
+  broadcast({ type: 'toast', msg: 'Time for Agent Hub\'s weekly check-up: Settings → Releases → Run a retrospective (in Agent Hub\'s own project).' });
+}, 6 * 3600 * 1000).unref();
+const releaseInfo = () => ({ type: 'releases', current: process.env.AGENT_HUB_VERSION || '', list: listReleases(RELEASES).map(r => ({ version: r.version, commit: r.commit, builtAt: r.builtAt, good: r.good })), building: releasing, stats: versionStats(), overall: summarize(allOutcomes(Date.now() - 30 * 864e5)),
   self: [...projects.values()].filter(p => isSelfRepo(p.path)).map(p => p.id) });
 const CRASHES = path.join(STORE_DIR, 'crashes.jsonl'), recentCrash = new Map();
 // A crash is kept on disk and, when Agent Hub's own project is open, handed to its PM to look into (it can only propose a fix).

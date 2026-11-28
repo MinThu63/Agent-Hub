@@ -139,7 +139,15 @@
    per-task budgets, stop-everything button, append-only audit log, optional QA role.
 7. (done) Self-improvement: stable and dev copies, promotion only after tests and a health check, automatic rollback.
 8. (done) Remote control.
-All eight phases are built. Next: whatever real use shows.
+All eight phases are built.
+9. (done) Getting smarter: every task is measured from the event log when it ends (first-try success, fix rounds, review
+   issues, failing tests, tokens, minutes, times the boss stepped in) and kept per project; the PM saves lessons through its
+   save_lesson tool when something went wrong or the boss corrected it, and lessons (per project and for all projects,
+   editable in Settings) go to the PM and every worker; a retrospective (Settings → Releases in Agent Hub's own project, with
+   a weekly reminder) hands the last 30 days of numbers and crashes to Agent Hub's own PM, which proposes improvements to
+   itself as a plan; releases are compared by results per version and a clearly worse version is flagged with a rollback offer.
+10. (done) Phone, part 2: https on the Tailscale name (when HTTPS certificates are on), web push notifications, a mic button,
+   and pairing that survives a forgetful browser (HttpOnly cookie, paste box).
 
 ## PM agent — design notes
 - Read-only (Read/Glob/Grep only). It proposes; nothing runs until the boss clicks approve.

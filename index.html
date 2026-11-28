@@ -1358,7 +1358,7 @@ function reviewLine(a){const rv=a?.review;if(!rv)return 'No review yet.';if(rv.s
 function planHtml(e,bi,b){
   if(b.dismissed)return '<div class="note">Plan dismissed</div>';
   const anyTodo=b.tasks.some(t=>t.state==='todo'&&!t.approved);
-  return `<div class="plan"><div class="pth"><b>Proposed plan</b></div>${b.summary?`<div class="pm">${esc(b.summary)}</div>`:''}${b.output?`<div class="pm"><b>You'll get:</b> ${esc(b.output)}</div>`:''}${(b.warnings||[]).map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`+
+  return `<div class="plan"><div class="pth"><b>Proposed plan</b></div>${b.summary?`<div class="pm">${esc(b.summary)}</div>`:''}${b.output?`<div class="pm"><b>You'll get:</b> ${esc(b.output)}</div>`:''}${b.images?`<div class="pm">📎 The ${b.images} image(s) you sent go to each task.</div>`:''}${(b.warnings||[]).map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`+
     b.tasks.map(t=>{const H=HARNESS[t.agent]||HARNESS.claude;
       let act='';
       if(t.error)act=`<div class="warn">${esc(t.error)}</div>`;

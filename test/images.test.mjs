@@ -33,3 +33,19 @@ test('end to end: an image reaches the agent, the chat keeps the preview, bad im
     assert.match(bad.msg, /JPEG, PNG, GIF or WebP/);
   } finally { killTree(s); }
 });
+
+test('a screenshot shown to the PM goes to the workers of the plan it proposes', { timeout: 90000 }, async () => {
+  const repo = makeRepo(), s = startChild('server.mjs', [repo], tmp('data'), ENV);
+  try {
+    await s.waitFor(m => m.type === 'ready');
+    const plan = { summary: 'fix what the screenshot shows', output: 'the fix in main', tasks: [{ id: 'a', branch: 'feat/shot', title: 'look at the screenshot', prompt: 'SEE_IMAGES\nWRITE s.txt fixed', files: ['s.txt'] }] };
+    s.send({ type: 'send', branch: '@pm', text: 'PLAN ' + JSON.stringify(plan), images: [{ mime: 'image/png', data: PNG, thumb: THUMB }] });
+    const st = await s.waitState(st => st.pm?.log.some(e => e.blocks?.[0]?.type === 'plan'), 30000, 'the plan');
+    const entry = st.pm.log.filter(e => e.blocks?.[0]?.type === 'plan').at(-1);
+    assert.equal(entry.blocks[0].images, 1, 'the plan card says an image goes along');
+    assert.match(JSON.stringify(st.pm.log), /image\(s\) the boss sent you go to each task/);
+    s.send({ type: 'pm_plan', entry: entry.id, block: 0, task: 'all' });
+    const w = await s.waitState(st => agentOf(st, 'feat/shot')?.log.some(l => /SAW \[IMAGE image\/png/.test(l.text || '')), 30000, 'the worker saw the screenshot');
+    assert.deepEqual(agentOf(w, 'feat/shot').log.find(l => l.kind === 'user').images, [THUMB]);
+  } finally { killTree(s); }
+});

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { previewResponse, appCsp } from './lib.mjs';
 import { bootDecision, listReleases } from './core/release.mjs';
+import { pickEngine, engineVersion, storedEngine } from './core/engine-store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ICON = path.join(HERE, 'build', 'icon.png');
@@ -33,6 +34,11 @@ function hubEnv() {
   const env = { ...process.env };
   if (app.isPackaged) env.AGENT_HUB_DATA = path.join(app.getPath('userData'), 'agent-hub');
   delete env.ELECTRON_RUN_AS_NODE;
+  // The engine: the copy kept in the data folder for this SDK version (installers don't carry it), else a `claude` on
+  // PATH, else the one inside the app. If an installed app finds none, the agents say so clearly.
+  if (!env.CLAUDE_BIN) env.CLAUDE_BIN = pickEngine(app.getAppPath(), ENGINE_STORE());
+  const bundled = path.join(app.getAppPath(), 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe');
+  if (!env.CLAUDE_BIN && app.isPackaged && !fs.existsSync(bundled)) env.CLAUDE_BIN = storedEngine(ENGINE_STORE(), engineVersion(app.getAppPath()) || 'unknown');
   if (!env.CLAUDE_BIN) {
     try { env.CLAUDE_BIN = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim(); } catch {}
   }
@@ -165,6 +171,7 @@ function hardenSessions() {
 // reported its projects and the window loaded without crashing. A version that fails that 3 times in a row is
 // replaced by the newest release that was healthy before (its installer is kept in the releases folder).
 const RELEASES = () => process.env.AGENT_HUB_RELEASES || path.join(app.getPath('userData'), 'releases');
+const ENGINE_STORE = () => path.join(path.dirname(RELEASES()), 'engine');
 const BOOT_FILE = () => path.join(app.getPath('userData'), 'boot.json');
 let bootRec = null; const health = { hub: false, window: false };
 function readBoot() { try { return JSON.parse(fs.readFileSync(BOOT_FILE(), 'utf8')); } catch { return null; } }

@@ -602,7 +602,8 @@ async function startAgent(branch, prompt, from, opts = {}) {
   try { await git(exists ? ['worktree', 'add', dir, branch] : ['worktree', 'add', '-b', branch, dir, from || MAIN]); }
   catch (e) { dropTask(branch); throw new Error(`Couldn't create the worktree for "${branch}": ${String(e.stderr || e.message).replace(/^Command failed:[^\n]*\n?/, '').trim().split('\n').pop().slice(0, 200)}`); }
   const a = mkAgent({ name: `${branch}-agent`, status: 'running', task: 'Starting…', dir, branch, prompt, role, model, h: 'claude', log: [], ctl: new AbortController() });
-  mkInbox(a); addLog(a, prompt, 'user'); a.inbox.push(prompt); a.since = Date.now();
+  const imgs = Array.isArray(opts.images) ? opts.images.slice(0, 4) : [];
+  mkInbox(a); logImages(addLog(a, prompt, 'user'), imgs); a.inbox.push(imgs.length ? { text: prompt, images: imgs } : prompt); a.since = Date.now();
   agents.set(branch, a); events.add({ kind: 'start', agent: branch, role, model: model || settings.modelBuilder });
   if (limitTimer && plan.status === 'rejected') { // the usage limit was hit while its worktree was being set up: start it when it resets
     a.pauseUntil = plan.resetsAt; a.status = 'paused'; a.task = `Paused — Claude usage limit, starts ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; a.inbox.length = 0;
@@ -613,6 +614,7 @@ async function startAgent(branch, prompt, from, opts = {}) {
 }
 function checkStartable() {
   if (limitTimer && plan.status === 'rejected') throw new Error(`The Claude usage limit is reached; new work can start after ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
+  if (!isFake && CLAUDE_BIN && !fs.existsSync(CLAUDE_BIN)) throw new Error('The Claude engine is missing (' + CLAUDE_BIN + '). Build a release again from the dev copy (Settings → Releases): the build puts the engine back.');
 }
 function launch(a) {
   (async () => {
@@ -917,10 +919,15 @@ function addPmBlock(block, text = '') {
   pm.log.push({ id: ++LOGSEQ, t: Date.now(), kind: 'text', text, blocks: [block] });
   broadcast();
 }
+// Images the boss showed the PM (the newest 4 from the last 2 hours, kept in memory only) go with the tasks of
+// the plan the PM proposes next, so the workers see the same screenshot. Lost if the app restarts before approval.
+let pmImages = []; const planImages = new WeakMap(), PM_IMG_TTL = 2 * 3600e3;
+const recentPmImages = () => (pmImages = pmImages.filter(i => Date.now() - i.t < PM_IMG_TTL)).slice(-4).map(({ t, ...i }) => i);
 async function pmProposePlan(d) {
   const { block, errors } = validatePlan(d, { main: MAIN, existing: await branchSet() });
-  if (block) { addPmBlock(block); events.add({ kind: 'proposal', agent: '@pm', what: 'plan', tasks: block.tasks.map(t => t.branch) }); }
-  const head = block ? `Plan proposed with ${block.tasks.length} task(s); the boss approves it in the app.${block.warnings.length ? ' Warnings shown to the boss: ' + block.warnings.join(' ') : ''}` : 'The plan was NOT proposed.';
+  const imgs = block ? recentPmImages() : [];
+  if (block) { if (imgs.length) { planImages.set(block, imgs); block.images = imgs.length; } addPmBlock(block); events.add({ kind: 'proposal', agent: '@pm', what: 'plan', tasks: block.tasks.map(t => t.branch) }); }
+  const head = block ? `Plan proposed with ${block.tasks.length} task(s); the boss approves it in the app.${imgs.length ? ` The ${imgs.length} image(s) the boss sent you go to each task's worker too.` : ''}${block.warnings.length ? ' Warnings shown to the boss: ' + block.warnings.join(' ') : ''}` : 'The plan was NOT proposed.';
   return { text: head + (errors.length ? `\nProblems${block ? ' (those tasks were left out — propose them again once fixed)' : ''}:\n- ${errors.join('\n- ')}` : ''), isError: !block };
 }
 function pmProposeActions(d) {
@@ -1080,7 +1087,9 @@ async function sendToPm(raw, images = []) {
   const imgs = cleanImages(images), text = (raw || '').trim() || (imgs.length ? 'Please look at the attached image(s).' : ''); if (!text) return;
   checkBudget();
   if (limitTimer && plan.status === 'rejected') throw new Error(`The Claude usage limit is reached; the PM can answer again after ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
+  if (!isFake && CLAUDE_BIN && !fs.existsSync(CLAUDE_BIN)) checkStartable();
   const p = ensurePm();
+  for (const i of imgs) pmImages.push({ ...i, t: Date.now() });
   logImages(addLog(p, text, 'user'), imgs); p.status = 'running'; p.task = 'Thinking…'; p.since ||= Date.now();
   const pre = p.briefing ? p.briefing + '\n\n' : ''; p.briefing = '';
   const full = `${pre}${text}\n\n<status>\n${await statusText()}\n</status>`;
@@ -1255,7 +1264,7 @@ async function tickPlans() {
       // Concurrency cap: the task waits its turn (shown as "queued") until a worker finishes.
       if (workingCount() + starting.size >= settings.maxAgents || plan.status === 'rejected') { t.queued = true; continue; }
       t.queued = false; starting.add(t.branch); t.started = true;
-      startAgent(t.branch, t.prompt, undefined, { role: t.role, model: t.model }).catch(e => { t.error = e.message; t.approved = false; t.started = false; notify(`Couldn't start ${t.branch}: ${e.message}`, true); })
+      startAgent(t.branch, t.prompt, undefined, { role: t.role, model: t.model, images: planImages.get(b) }).catch(e => { t.error = e.message; t.approved = false; t.started = false; notify(`Couldn't start ${t.branch}: ${e.message}`, true); })
         .finally(() => { starting.delete(t.branch); broadcast(); });
     }
   }

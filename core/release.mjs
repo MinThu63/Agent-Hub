@@ -9,6 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { stashEngine } from './engine-store.mjs';
 
 const run = promisify(execFile);
 
@@ -57,6 +58,8 @@ export async function buildRelease(repo, releasesDir, progress = () => {}) {
   if (!/SMOKE PASS/.test(h.out)) throw Object.assign(new Error('The new version did not pass its health check, so nothing was released.'), { out: h.out.slice(-4000) });
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 
+  progress('build', 'Keeping the Claude engine for the installed app…');
+  stashEngine(repo, path.join(path.dirname(releasesDir), 'engine'));
   progress('build', `Building the installer for ${version}…`);
   // Windows (e.g. antivirus scanning a freshly built file) sometimes refuses a step for a moment: try the build twice.
   let b = await step('npx', ['electron-builder', '--win', 'nsis', `-c.extraMetadata.version=${version}`], repo, {}, 20 * 60 * 1000);

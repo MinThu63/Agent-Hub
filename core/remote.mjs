@@ -7,6 +7,7 @@
 //  - Only a few actions exist: talk to a PM, approve plans and proposed actions, answer agents' requests, message,
 //    stop everything. That works on every project, sensitive ones too (the boss asked for it); settings never.
 import http from 'node:http';
+import https from 'node:https';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -57,54 +58,82 @@ export function remoteAction(body, project) {
   throw new Error('That action is not available remotely');
 }
 
-// opts: { ip, port, tokenHash, getState() -> object, act(projectId, msg), log(entry), page (html string), csp }
+// opts: { ip, port, tokenHash, getState(), getChat(), getAgent(), act(projectId, msg), log(entry), page, csp,
+//         tls: { key, cert } | null, dnsName: 'minthu.tailXXXX.ts.net' | '',
+//         files: { '/sw.js': {type, body}, '/manifest.webmanifest': {…}, '/icon.png': {…} },
+//         push: { publicKey, subscribe(sub, who), unsubscribe(endpoint), test(endpoint) } }
+// With tls (a Tailscale HTTPS certificate) the page is served over https on the machine's Tailscale name: phones then
+// allow notifications, the microphone and Home Screen apps. Without it, plain http on the Tailscale address (still
+// encrypted by Tailscale itself).
 export function startRemote(opts) {
   const fails = new Map(); // remote ip -> { n, until }
-  const host = `${opts.ip}:${opts.port}`, origin = `http://${host}`;
-  const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(obj)); };
-  const srv = http.createServer(async (req, res) => {
+  const secure = !!opts.tls, scheme = secure ? 'https' : 'http';
+  // The names this server answers to: its Tailscale address, and (with https) its Tailscale name.
+  const hosts = new Set([`${opts.ip}:${opts.port}`, ...(opts.dnsName ? [`${opts.dnsName}:${opts.port}`] : [])].map(h => h.toLowerCase()));
+  const origins = new Set([...hosts].map(h => `${scheme}://${h}`));
+  const COOKIE = 'ah_pair';
+  // After a successful sign-in with the pairing key, the phone also gets a long-lasting cookie that scripts can't read
+  // and that is only sent to this address (HttpOnly, SameSite=Strict). The page keeps working even if the phone's
+  // browser forgets the key it stored.
+  const pairCookie = tok => `${COOKIE}=${tok}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
+  const cookieToken = req => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]{20,100})`).exec(String(req.headers.cookie || '')); return m ? m[1] : ''; };
+  const sec = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...(secure ? { 'strict-transport-security': 'max-age=31536000' } : {}) };
+  const json = (res, code, obj, extra = {}) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...sec, ...extra }); res.end(JSON.stringify(obj)); };
+  const readBody = async req => { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) throw Object.assign(new Error('Too large'), { code: 413 }); } try { return JSON.parse(raw); } catch { throw Object.assign(new Error('Bad request'), { code: 400 }); } };
+  const handler = async (req, res) => {
     const who = req.socket.remoteAddress || '?';
     try {
-      if (req.headers.host !== host) return json(res, 421, { error: 'Wrong host' });                 // DNS rebinding
-      if (req.headers.origin && req.headers.origin !== origin) return json(res, 403, { error: 'Wrong origin' }); // other websites
-      const url = new URL(req.url, origin);
+      if (!hosts.has(String(req.headers.host || '').toLowerCase())) return json(res, 421, { error: 'Wrong host' });          // DNS rebinding
+      if (req.headers.origin && !origins.has(String(req.headers.origin).toLowerCase())) return json(res, 403, { error: 'Wrong origin' }); // other websites
+      const url = new URL(req.url, `${scheme}://${req.headers.host}`);
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': opts.csp, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': opts.csp, 'x-frame-options': 'DENY', ...sec });
         return res.end(opts.page);
       }
+      const file = req.method === 'GET' && opts.files?.[url.pathname];
+      if (file) { res.writeHead(200, { 'content-type': file.type, 'cache-control': 'no-cache', ...(url.pathname === '/sw.js' ? { 'service-worker-allowed': '/' } : {}), ...sec }); return res.end(file.body); }
       if (!url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
       const f = fails.get(who);
       if (f && f.until > Date.now()) return json(res, 429, { error: 'Too many wrong attempts. Try again later.' });
-      const tok = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const tok = bearer || cookieToken(req);
       if (!tok || !sameHash(hashToken(tok), opts.tokenHash)) {
         const n = (f?.n || 0) + 1; fails.set(who, { n, until: n >= 5 ? Date.now() + 10 * 60 * 1000 : 0 });
         opts.log?.({ kind: 'remote_denied', from: who, path: url.pathname });
-        return json(res, 401, { error: 'Not paired. Open the pairing link from Agent Hub on this device.' });
+        return json(res, 401, { error: 'Not paired. Open the pairing link from Agent Hub on this device.' }, cookieToken(req) ? { 'set-cookie': `${COOKIE}=; Path=/; Max-Age=0` } : {});
       }
       fails.delete(who);
-      if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, opts.getState());
+      const keep = bearer && cookieToken(req) !== bearer ? { 'set-cookie': pairCookie(bearer) } : {}; // remember this phone
+      if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.getState(), secure, pushKey: opts.push?.publicKey || '' }, keep);
       // One project's conversation with its PM (the boss's messages, the PM's replies, notes, plans and actions as cards).
       if (req.method === 'GET' && url.pathname === '/api/chat') {
         const chat = opts.getChat?.(url.searchParams.get('project') || '');
-        return chat ? json(res, 200, chat) : json(res, 404, { error: 'Unknown project' });
+        return chat ? json(res, 200, chat, keep) : json(res, 404, { error: 'Unknown project' });
       }
       // One agent: its conversation (instructions, replies, actions it took, approvals), status and merge readiness.
       if (req.method === 'GET' && url.pathname === '/api/agent') {
         const ag = opts.getAgent?.(url.searchParams.get('project') || '', url.searchParams.get('branch') || '');
-        return ag ? json(res, 200, ag) : json(res, 404, { error: 'Unknown agent' });
+        return ag ? json(res, 200, ag, keep) : json(res, 404, { error: 'Unknown agent' });
+      }
+      // Notifications: the phone registers (or removes) its push subscription; "test" sends one right away.
+      if (req.method === 'POST' && url.pathname.startsWith('/api/push/') && opts.push) {
+        const body = await readBody(req);
+        if (url.pathname === '/api/push/subscribe') { const r = opts.push.subscribe(body, who); return r.ok ? json(res, 200, { ok: true }, keep) : json(res, 400, { error: r.error }); }
+        if (url.pathname === '/api/push/unsubscribe') { opts.push.unsubscribe(String(body.endpoint || '')); return json(res, 200, { ok: true }); }
+        if (url.pathname === '/api/push/test') { const r = await opts.push.test(String(body.endpoint || '')); return json(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: r.error || 'The push service refused it' }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/act') {
-        let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) return json(res, 413, { error: 'Too large' }); }
-        let body; try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'Bad request' }); }
+        const body = await readBody(req);
         const state = opts.getState(), project = state.projects.find(p => p.id === body.project);
         let msg; try { msg = remoteAction(body, project); } catch (e) { opts.log?.({ kind: 'remote_refused', from: who, project: project?.name || '', action: String(body.type || '').slice(0, 40), why: e.message.slice(0, 120) }); return json(res, 403, { error: e.message }); }
         opts.log?.({ kind: 'remote_action', from: who, project: project?.name || '', action: body.type, branch: body.branch || '' });
         opts.act(project?.id, msg);
-        return json(res, 200, { ok: true });
+        return json(res, 200, { ok: true }, keep);
       }
       return json(res, 404, { error: 'Not found' });
-    } catch (e) { return json(res, 500, { error: 'Error' }); }
-  });
+    } catch (e) { return json(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: e.code ? e.message : 'Error' }); }
+  };
+  const srv = secure ? https.createServer({ key: opts.tls.key, cert: opts.tls.cert, minVersion: 'TLSv1.2' }, handler) : http.createServer(handler);
   srv.headersTimeout = 10000; srv.requestTimeout = 15000;
   return new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(opts.port, opts.ip, () => resolve(srv)); });
 }

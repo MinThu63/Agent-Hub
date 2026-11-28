@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { ensureSandbox, sandboxStatus } from './core/sandbox.mjs';
 import { isSelfRepo, buildRelease, listReleases } from './core/release.mjs';
 import { startRemote, tailscaleIp, newToken, hashToken } from './core/remote.mjs';
+import { newVapidKeys, sendPush, validSubscription } from './core/webpush.mjs';
+import { notificationsFor } from './core/notify.mjs';
 import { appCsp } from './lib.mjs';
 
 if (typeof process.send !== 'function') { console.error('Agent Hub runs inside the desktop app. Start it with: npm start'); process.exit(1); }
@@ -115,7 +117,7 @@ function killTree(proc) {
 function onChild(pr, m) {
   if (!m || typeof m !== 'object') return;
   if (m.type === 'ready') { pr.status = 'online'; pr.error = ''; toChild(pr, { type: 'secret', sandboxToken: SECRETS.sandboxToken }); for (const r of (pr.pendingReports || []).splice(0)) toChild(pr, r); broadcastProjects(); return; }
-  if (m.type === 'state') pr.state = m.state;
+  if (m.type === 'state') { const notes = notificationsFor(pr, pr.state, m.state); pr.state = m.state; if (notes.length) pushAll(notes); }
   if (m.type === 'limit') { // the Claude usage allowance is shared by every project: pause them all until it resets
     for (const o of projects.values()) if (o !== pr) toChild(o, { type: 'limit_pause', resetsAt: m.resetsAt });
     return;
@@ -206,7 +208,7 @@ async function onAppMessage(m) {
     if (m.type === 'hub_remote_status') { broadcast(await remoteInfo()); return; }
     if (m.type === 'hub_remote_enable' || m.type === 'hub_remote_rotate') { // a new pairing link (an old one stops working)
       const token = newToken(); remoteCfg = { ...remoteCfg, enabled: true, tokenHash: hashToken(token) }; saveRemote();
-      try { await restartRemote(); remoteLog({ kind: m.type === 'hub_remote_rotate' ? 'remote_new_link' : 'remote_on' }); broadcast({ ...(await remoteInfo()), link: `http://${remoteIp}:${remoteCfg.port}/#t=${token}` }); }
+      try { await restartRemote(); remoteLog({ kind: m.type === 'hub_remote_rotate' ? 'remote_new_link' : 'remote_on' }); broadcast({ ...(await remoteInfo()), link: `${remoteBase()}/#t=${token}` }); }
       catch (e) { remoteCfg.enabled = false; saveRemote(); broadcast({ ...(await remoteInfo()), error: e.message }); }
       return;
     }
@@ -254,16 +256,81 @@ let remoteSrv = null, remoteIp = '';
 const saveRemote = () => { fs.mkdirSync(STORE_DIR, { recursive: true }); fs.writeFileSync(REMOTE_FILE, JSON.stringify(remoteCfg)); };
 const remoteLog = e => { try { fs.appendFileSync(path.join(STORE_DIR, 'remote-audit.jsonl'), JSON.stringify({ t: Date.now(), ...e }) + '\n'); } catch {} };
 const REMOTE_PAGE = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'remote.html'), 'utf8');
-const REMOTE_CSP = appCsp(REMOTE_PAGE).replace("connect-src 'none'", "connect-src 'self'");
+const REMOTE_CSP = appCsp(REMOTE_PAGE).replace("connect-src 'none'", "connect-src 'self'").replace("worker-src 'none'", "worker-src 'self'; manifest-src 'self'");
 async function stopRemote() { if (remoteSrv) { await new Promise(r => remoteSrv.close(() => r())); remoteSrv.closeAllConnections?.(); remoteSrv = null; } }
+// The secure (https) address: a certificate for this computer's Tailscale name, made and renewed by Tailscale itself
+// ("tailscale cert"). Needs "HTTPS Certificates" switched on once in the Tailscale admin console. Without it, the phone
+// page stays on plain http (still encrypted by Tailscale), without notifications or the microphone.
+let remoteDns = '', remoteSecureWhy = '';
+async function tailscaleCert() {
+  if (process.env.AGENT_HUB_REMOTE_TEST_BIND) return { error: 'test' };
+  let st; try { st = JSON.parse((await run('tailscale', ['status', '--json'], { timeout: 15000, windowsHide: true })).stdout); } catch { return { error: 'Tailscale is not answering.' }; }
+  const dns = String(st.Self?.DNSName || '').replace(/\.$/, '');
+  if (!dns) return { error: 'This computer has no Tailscale name (turn on MagicDNS in the Tailscale admin console).' };
+  if (!(st.CertDomains || []).length) return { dns, error: 'HTTPS certificates are not enabled for your Tailscale network (Tailscale admin console → DNS → HTTPS Certificates → Enable).' };
+  const dir = path.join(STORE_DIR, 'tls'), cf = path.join(dir, 'cert.pem'), kf = path.join(dir, 'key.pem');
+  let need = true;
+  try { const c = new crypto.X509Certificate(fs.readFileSync(cf)); need = Date.parse(c.validTo) - Date.now() < 30 * 864e5 || !String(c.subjectAltName || '').includes(dns); } catch {}
+  if (need) {
+    fs.mkdirSync(dir, { recursive: true });
+    try { await run('tailscale', ['cert', '--cert-file', cf, '--key-file', kf, dns], { timeout: 180000, windowsHide: true }); }
+    catch (e) { return { dns, error: 'Tailscale could not issue a certificate: ' + String(e.stderr || e.message).trim().split('\n').pop().slice(0, 200) }; }
+  }
+  return { dns, renewed: need, tls: { cert: fs.readFileSync(cf), key: fs.readFileSync(kf) } };
+}
+setInterval(async () => { // renew the certificate in time (they last 90 days)
+  if (!remoteSrv || !remoteDns) return;
+  const c = await tailscaleCert().catch(() => null); if (c?.tls && c.renewed) restartRemote().catch(e => console.error('remote renew:', e.message));
+}, 24 * 3600 * 1000).unref();
+const REMOTE_FILES = (() => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  let icon = Buffer.alloc(0); try { icon = fs.readFileSync(path.join(here, 'build', 'icon.png')); } catch {}
+  return {
+    '/sw.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(here, 'ui', 'sw.js')) },
+    '/manifest.webmanifest': { type: 'application/manifest+json', body: JSON.stringify({ name: 'Agent Hub', short_name: 'Agent Hub', start_url: '/', scope: '/', display: 'standalone', background_color: '#17191c', theme_color: '#17191c', icons: [{ src: '/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any' }] }) },
+    '/icon.png': { type: 'image/png', body: icon },
+  };
+})();
+// ---- notifications: subscriptions of the boss's phones, kept with the remote settings ----
+const pushKeys = () => (remoteCfg.vapid ||= newVapidKeys(), saveRemote(), remoteCfg.vapid);
+const pushSubject = () => remoteDns ? `https://${remoteDns}` : 'mailto:agent-hub@localhost';
+const pushApi = {
+  get publicKey() { return pushKeys().publicKey; },
+  subscribe(sub, who) {
+    if (!validSubscription(sub)) return { ok: false, error: 'Not a valid notification subscription' };
+    remoteCfg.push = (remoteCfg.push || []).filter(s => s.endpoint !== sub.endpoint).concat([{ endpoint: sub.endpoint, keys: sub.keys, from: who, at: Date.now() }]).slice(-10);
+    saveRemote(); remoteLog({ kind: 'push_on', from: who }); return { ok: true };
+  },
+  unsubscribe(endpoint) { remoteCfg.push = (remoteCfg.push || []).filter(s => s.endpoint !== endpoint); saveRemote(); remoteLog({ kind: 'push_off' }); },
+  async test(endpoint) {
+    const s = (remoteCfg.push || []).find(x => x.endpoint === endpoint); if (!s) return { ok: false, error: 'This phone is not subscribed' };
+    const r = await sendPush(s, { title: 'Agent Hub', body: 'Notifications work. You will hear from your agents here.', url: '#', tag: 'test' }, pushKeys(), pushSubject());
+    return { ok: r.status >= 200 && r.status < 300, error: r.error };
+  },
+};
+let lastLimitPush = 0;
+function pushAll(notes) {
+  if (!remoteSrv || !(remoteCfg.push || []).length) return;
+  for (const n of notes) {
+    if (n.kind === 'limit') { if (Date.now() - lastLimitPush < 10 * 60 * 1000) continue; lastLimitPush = Date.now(); } // one for all projects
+    for (const s of [...remoteCfg.push]) sendPush(s, n, pushKeys(), pushSubject()).then(r => {
+      if (r.status === 404 || r.status === 410) { remoteCfg.push = remoteCfg.push.filter(x => x.endpoint !== s.endpoint); saveRemote(); } // that phone unsubscribed
+      else if (!(r.status >= 200 && r.status < 300)) remoteLog({ kind: 'push_failed', status: r.status, error: r.error });
+    });
+  }
+}
 async function restartRemote() {
   await stopRemote();
   if (!remoteCfg.enabled || !remoteCfg.tokenHash) return;
   remoteIp = process.env.AGENT_HUB_REMOTE_TEST_BIND || await tailscaleIp(); // the test override binds to 127.0.0.1
   if (!remoteIp) throw new Error('Tailscale is not running or not signed in on this computer. Start Tailscale, then try again.');
-  remoteSrv = await startRemote({ ip: remoteIp, port: remoteCfg.port, tokenHash: remoteCfg.tokenHash, page: REMOTE_PAGE, csp: REMOTE_CSP, getState: remoteState, getChat: remoteChat, getAgent: remoteAgent, act: remoteAct, log: remoteLog });
+  const cert = await tailscaleCert().catch(e => ({ error: e.message }));
+  remoteDns = cert.tls ? cert.dns : ''; remoteSecureWhy = cert.tls ? '' : cert.error === 'test' ? '' : cert.error || '';
+  remoteSrv = await startRemote({ ip: remoteIp, port: remoteCfg.port, tokenHash: remoteCfg.tokenHash, tls: cert.tls || null, dnsName: remoteDns, files: REMOTE_FILES, push: pushApi,
+    page: REMOTE_PAGE, csp: REMOTE_CSP, getState: remoteState, getChat: remoteChat, getAgent: remoteAgent, act: remoteAct, log: remoteLog });
 }
-async function remoteInfo() { return { type: 'remote', enabled: !!remoteCfg.enabled && !!remoteSrv, ip: remoteIp || await tailscaleIp(), port: remoteCfg.port, tailscale: !!(remoteIp || await tailscaleIp()) }; }
+const remoteBase = () => remoteDns ? `https://${remoteDns}:${remoteCfg.port}` : `http://${remoteIp}:${remoteCfg.port}`;
+async function remoteInfo() { const ip = remoteIp || await tailscaleIp(); return { type: 'remote', enabled: !!remoteCfg.enabled && !!remoteSrv, ip, port: remoteCfg.port, tailscale: !!ip, secure: !!remoteDns, address: remoteSrv ? remoteBase() : '', secureWhy: remoteSecureWhy, phones: (remoteCfg.push || []).length }; }
 // What the phone sees: a summary only (no code, no diffs, no file contents).
 function remoteState() {
   let limit = 0;

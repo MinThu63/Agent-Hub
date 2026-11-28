@@ -8,6 +8,8 @@
 <meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#17191c" media="(prefers-color-scheme: dark)">
 <title>Agent Hub</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
   :root{--bg:#f6f1e7;--card:#fffaf2;--ink:#221f1a;--dim:#7a705e;--line:#e6dccb;--soft:#efe7d8;--accent:#8b2fa3;--accent-ink:#fff;--me:#8b2fa3;
     --run:#1d4ed8;--wait:#c2410c;--done:#15803d;--idle:#8b8b8b;--pause:#6d28d9;--danger:#b91c1c;--shadow:0 1px 2px rgba(0,0,0,.06),0 4px 14px rgba(0,0,0,.05)}
@@ -73,6 +75,9 @@
   /* composer */
   #composer{flex:none;display:none;gap:8px;align-items:flex-end;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px);border-top:1px solid var(--line);background:var(--bg)}
   #composer textarea{flex:1;resize:none;max-height:140px;min-height:42px;font-size:16px;line-height:1.35;font-family:inherit;padding:10px 14px;border-radius:21px;border:1px solid var(--line);background:var(--card);color:var(--ink);outline:none}
+  #mic{width:42px;height:42px;border-radius:50%;background:var(--soft);font-size:19px;flex:none}#mic.on{background:var(--danger);color:#fff;animation:pulse 1.2s infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--danger) 60%,transparent)}50%{box-shadow:0 0 0 8px transparent}}
+  .paste{display:flex;gap:8px;margin-top:12px}.paste input{flex:1;min-width:0;font-size:16px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
   #send{width:42px;height:42px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-size:20px;flex:none}#send:disabled{opacity:.4}
   #ro{flex:none;display:none;padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);border-top:1px solid var(--line);color:var(--dim);font-size:13.5px;text-align:center}
   /* sheet + toast */
@@ -89,9 +94,9 @@
 <div id="banner"></div>
 <div id="tabs"><button data-tab="chat" class="on">Chat</button><button data-tab="team">Team</button></div>
 <div id="view"><div class="empty">Connecting…</div></div>
-<div id="composer"><textarea id="msg" rows="1" placeholder="Message the PM…" enterkeyhint="send"></textarea><button id="send" aria-label="Send">↑</button></div>
+<div id="composer"><button id="mic" aria-label="Speak" hidden>🎤</button><textarea id="msg" rows="1" placeholder="Message the PM…" enterkeyhint="send"></textarea><button id="send" aria-label="Send">↑</button></div>
 <div id="ro"></div>
-<div id="sheetBg"></div><div id="sheet"><div class="grab"></div><button id="mRefresh">Refresh</button><button id="mStop" class="danger">Stop every agent</button><button id="mUnpair">Unpair this phone</button><button id="mClose">Close</button></div>
+<div id="sheetBg"></div><div id="sheet"><div class="grab"></div><button id="mNotify">Turn on notifications</button><button id="mRefresh">Refresh</button><button id="mStop" class="danger">Stop every agent</button><button id="mUnpair">Unpair this phone</button><button id="mClose">Close</button></div>
 <div id="toast"></div>
 <script>
 (function(){
@@ -100,6 +105,7 @@
   var m=location.hash.match(/t=([\w-]+)/);
   if(m){try{localStorage.setItem('ah-token',m[1])}catch(e){}history.replaceState(null,'',location.pathname)}
   var tok='';try{tok=localStorage.getItem('ah-token')||''}catch(e){}
+  var paired=null; // null: not known yet (the pairing cookie may still sign this phone in)
   var $=function(s){return document.querySelector(s)};
   var esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
   var COL={running:'var(--run)',waiting:'var(--wait)',done:'var(--done)',idle:'var(--idle)',paused:'var(--pause)'};
@@ -108,11 +114,12 @@
   var hhmm=function(t){return new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})};
   var toastT=0;function toast(msg){var t=$('#toast');t.textContent=msg;t.style.display='block';clearTimeout(toastT);toastT=setTimeout(function(){t.style.display='none'},3200)}
   function api(path,body){
-    return fetch('/api/'+path,{method:body?'POST':'GET',headers:Object.assign({authorization:'Bearer '+tok},body?{'content-type':'application/json'}:{}),body:body?JSON.stringify(body):undefined})
+    return fetch('/api/'+path,{method:body?'POST':'GET',headers:Object.assign(tok?{authorization:'Bearer '+tok}:{},body?{'content-type':'application/json'}:{}),credentials:'same-origin',body:body?JSON.stringify(body):undefined})
       .then(function(r){
         // No longer paired (a new link was made, or remote access was turned off and on): stop at once, so the phone
         // doesn't keep knocking with an old key and get locked out.
-        if(r.status===401){try{localStorage.removeItem('ah-token')}catch(e){}tok='';render(true);throw new Error('This phone is no longer paired. Open the new pairing link from Agent Hub.')}
+        if(r.status===401){try{localStorage.removeItem('ah-token')}catch(e){}tok='';paired=false;render(true);throw new Error('This phone is no longer paired. Open the new pairing link from Agent Hub.')}
+        paired=true;
         return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('Error '+r.status));return j})})}
   // light markdown: everything is escaped first, so nothing in a message can become HTML
   function md(t){
@@ -171,7 +178,7 @@
   $('#menuBtn').onclick=function(){sheet(true)};$('#sheetBg').onclick=$('#mClose').onclick=function(){sheet(false)};
   $('#mRefresh').onclick=function(){sheet(false);poll()};
   $('#mStop').onclick=function(){sheet(false);if(confirm('Stop every agent in every project? Their work is kept.'))act({type:'stop_all'},'Stopped everything')};
-  $('#mUnpair').onclick=function(){sheet(false);if(confirm('Unpair this phone? You will need a new link from Agent Hub to use it again.')){try{localStorage.removeItem('ah-token')}catch(e){}tok='';render(true)}};
+  $('#mUnpair').onclick=function(){sheet(false);if(confirm('Unpair this phone? You will need a new link from Agent Hub to use it again.')){try{localStorage.removeItem('ah-token')}catch(e){}tok='';paired=false;document.cookie='ah_pair=; Max-Age=0; Path=/';pushOff();render(true)}};
 
   // ---- rendering
   var view=$('#view');
@@ -179,7 +186,7 @@
   function setTop(title,sub,back){$('#title b').textContent=title;$('#sub').textContent=sub;$('#back').hidden=!back}
   function needs(){var out=[];(S?S.projects:[]).forEach(function(p){p.agents.forEach(function(a){if(a.req)out.push({p:p,a:a})})});return out}
   function homeHtml(){
-    var h='',n=needs(),props=S.projects.filter(function(p){return p.proposals});
+    var h=notifyOffer(),n=needs(),props=S.projects.filter(function(p){return p.proposals});
     if(n.length||props.length){h+='<div class="sec">Needs you</div>';
       n.forEach(function(x){h+='<div class="card need"><div class="who">'+(x.p.sensitive?'🔒 ':'')+esc(x.p.name)+' · '+esc(x.a.branch)+'</div><div class="what">Wants to run:</div><code class="cmd">'+esc(String(x.a.req.text).replace(/^Run: /,''))+'</code>'
         +('<div class="btns"><button class="btn go" data-do="allow" data-p="'+x.p.id+'" data-id="'+esc(x.a.req.id)+'">Allow</button><button class="btn no" data-do="deny" data-p="'+x.p.id+'" data-id="'+esc(x.a.req.id)+'">Deny</button></div>')+'</div>'});
@@ -252,7 +259,8 @@
     if(a.status==='running')h+='<div class="typing"><i></i><i></i><i></i> working</div>';
     return h+'</div>'}
   function render(force,scrollEnd){
-    if(!tok){setTop('Agent Hub','Not paired',false);view.innerHTML='<div class="card">This phone is not paired yet. On your computer, open Agent Hub → Settings → Remote access, and open the pairing link on this phone (with Tailscale on).</div>';
+    if(paired===false){setTop('Agent Hub','Not paired',false);view.innerHTML='<div class="card"><b>This browser is not paired yet.</b><div class="preview" style="-webkit-line-clamp:unset">Paste your pairing link here (from Agent Hub → Settings → Remote access on your computer). Each browser, and a Home Screen icon, is paired separately.</div><div class="paste"><input id="pairIn" placeholder="Paste the pairing link" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn pri small" id="pairGo">Pair</button></div></div>';
+      $('#pairGo').onclick=function(){var v=$('#pairIn').value,mm=v.match(/t=([\w-]{20,})/)||v.match(/^\s*([\w-]{30,})\s*$/);if(!mm){toast('That does not look like a pairing link');return}tok=mm[1];try{localStorage.setItem('ah-token',tok)}catch(e){}paired=null;poll()};
       $('#tabs').style.display='none';$('#composer').style.display='none';$('#ro').style.display='none';return}
     if(!S)return;
     var lim=S.limit?'⏸ Claude usage limit reached — agents resume at '+hhmm(S.limit):'';$('#banner').textContent=lim;$('#banner').style.display=lim?'block':'none';
@@ -274,13 +282,58 @@
   // ---- polling: the summary every 3 s, the open conversation every 2 s; redraw only when something changed
   var busy=false,lastChatKey='',lastAgentKey='';
   function poll(){
-    if(busy||document.hidden||!tok)return;busy=true;
+    if(busy||document.hidden||paired===false)return;busy=true;
     var jobs=[api('state').then(function(s){S=s;$('#live').className='dot';$('#sub').textContent=''})];
     if(route.screen==='project'&&route.tab==='chat')jobs.push(api('chat?project='+encodeURIComponent(route.id)).then(function(c){var k=JSON.stringify(c.items.slice(-3))+c.items.length+c.pm;if(k!==lastChatKey){lastChatKey=k;CHAT=c;pending=pending.filter(function(x){return !c.items.some(function(i){return i.from==='boss'&&i.text===x.text&&i.t>=x.t-60000})})}}));
     if(route.screen==='agent')jobs.push(api('agent?project='+encodeURIComponent(route.id)+'&branch='+encodeURIComponent(route.branch)).then(function(a){var k=JSON.stringify(a.items.slice(-3))+a.items.length+a.status+(a.req&&a.req.id);if(k!==lastAgentKey){lastAgentKey=k;AGENT=a;pending=pending.filter(function(x){return !a.items.some(function(i){return i.from==='boss'&&i.text===x.text})})}}).catch(function(){AGENT=null;go('p/'+route.id+'/team')}));
     Promise.all(jobs).then(function(){render(false)}).catch(function(e){$('#live').className='dot off';if(!S){view.innerHTML='<div class="card">'+esc(e.message)+'</div>'}else toast(e.message)}).then(function(){busy=false})}
   route=parseRoute();render(true);
-  if(tok){poll();setInterval(poll,2500);document.addEventListener('visibilitychange',function(){if(!document.hidden)poll()})}
+  poll();setInterval(poll,2500);document.addEventListener('visibilitychange',function(){if(!document.hidden)poll()});
+
+  // ---- notifications (needs the secure https address; on iPhone also the Home Screen app) ----
+  var ios=/iPhone|iPad|iPod/.test(navigator.userAgent),standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+  var canPush=window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+  var swReg=null;if(window.isSecureContext&&'serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').then(function(r){swReg=r;updateNotifyBtn()}).catch(function(){});
+  function b64key(s){var p='='.repeat((4-s.length%4)%4),b=atob((s+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(b,function(c){return c.charCodeAt(0)})}
+  function notifyState(){
+    if(!window.isSecureContext)return 'insecure';
+    if(ios&&!standalone)return 'homescreen';
+    if(!canPush)return 'unsupported';
+    return Notification.permission==='granted'?(localStorage.getItem('ah-push')?'on':'off'):Notification.permission==='denied'?'denied':'off'}
+  function updateNotifyBtn(){var s=notifyState(),b=$('#mNotify');b.textContent=s==='on'?'Notifications are on — turn off':'Turn on notifications'}
+  function notifyOffer(){var s=notifyState();if(s!=='off'&&s!=='homescreen')return '';try{if(localStorage.getItem('ah-push-hide'))return ''}catch(e){}
+    return '<div class="card"><b>🔔 Get notified</b><div class="preview" style="-webkit-line-clamp:unset">'+(s==='homescreen'?'To get notifications on iPhone: tap the Share button, then <b>Add to Home Screen</b>, and open Agent Hub from that icon.':'Know when an agent needs you or the PM replies, even when this page is closed.')+'</div>'
+      +'<div class="btns" style="margin-top:10px">'+(s==='off'?'<button class="btn pri" data-do="pushon">Turn on</button>':'')+'<button class="btn" data-do="pushhide">Not now</button></div></div>'}
+  function pushOn(){
+    var s=notifyState();
+    if(s==='insecure'){toast('Notifications need the secure (https) address. Ask Agent Hub on your computer to set it up.');return}
+    if(s==='homescreen'){toast('First add Agent Hub to your Home Screen (Share → Add to Home Screen), then open it from there.');return}
+    if(s==='unsupported'){toast('This browser cannot receive notifications.');return}
+    if(!S||!S.pushKey){toast('Not ready yet, try again in a moment.');return}
+    Notification.requestPermission().then(function(p){
+      if(p!=='granted')throw new Error('Notifications were not allowed. You can allow them in the phone Settings.');
+      return (swReg?Promise.resolve(swReg):navigator.serviceWorker.ready).then(function(reg){return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64key(S.pushKey)})});
+    }).then(function(sub){var j=sub.toJSON();return api('push/subscribe',j).then(function(){try{localStorage.setItem('ah-push',j.endpoint)}catch(e){}return api('push/test',{endpoint:j.endpoint})})})
+      .then(function(){toast('Notifications are on — a test one is on its way');updateNotifyBtn();render(true)}).catch(function(e){toast(e.message||String(e))})}
+  function pushOff(){var ep='';try{ep=localStorage.getItem('ah-push')||'';localStorage.removeItem('ah-push')}catch(e){}
+    if(swReg)swReg.pushManager.getSubscription().then(function(s){if(s)s.unsubscribe()}).catch(function(){});
+    if(ep)api('push/unsubscribe',{endpoint:ep}).catch(function(){});updateNotifyBtn()}
+  $('#mNotify').onclick=function(){sheet(false);notifyState()==='on'?(pushOff(),toast('Notifications are off')):pushOn()};
+  document.addEventListener('click',function(e){var b=e.target.closest('[data-do]');if(!b)return;
+    if(b.dataset.do==='pushon')pushOn();else if(b.dataset.do==='pushhide'){try{localStorage.setItem('ah-push-hide','1')}catch(x){}render(true)}});
+  updateNotifyBtn();
+
+  // ---- voice: tap the mic, speak, and the words appear in the message box (the phone's own speech recognition) ----
+  var SR=window.SpeechRecognition||window.webkitSpeechRecognition,rec=null,micBase='';
+  if(SR&&window.isSecureContext){$('#mic').hidden=false;
+    $('#mic').onclick=function(){
+      if(rec){rec.stop();return}
+      rec=new SR();rec.lang=navigator.language||'en-US';rec.interimResults=true;rec.continuous=true;micBase=ta.value?ta.value.replace(/\s*$/,' '):'';
+      rec.onresult=function(ev){var fin='',tmp='';for(var i=0;i<ev.results.length;i++){var r=ev.results[i];(r.isFinal?(fin+=r[0].transcript):(tmp+=r[0].transcript))}
+        ta.value=micBase+fin+tmp;ta.dispatchEvent(new Event('input'))};
+      rec.onerror=function(ev){if(ev.error==='not-allowed')toast('Allow the microphone for this page in Settings to use voice.');else if(ev.error!=='aborted'&&ev.error!=='no-speech')toast('Voice: '+ev.error)};
+      rec.onend=function(){rec=null;$('#mic').classList.remove('on')};
+      try{rec.start();$('#mic').classList.add('on')}catch(e){rec=null;toast('Voice is not available right now')}}}
 })();
 </script>
 </body>

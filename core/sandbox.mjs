@@ -139,7 +139,12 @@ export function runInSandbox(dir, command, timeoutMs = 180000, onStart = () => {
 }
 
 // What a sandboxed agent is told about its surroundings (added to Claude Code's own system prompt).
-export const SANDBOX_NOTE = 'You are running inside an Agent Hub sandbox (a Linux container). Your task folder is /work. There is no internet access except to Claude itself, and git cannot see this project\'s history from here: do not run git commands; Agent Hub saves your work automatically when you finish. Package installs that need the internet will fail; work with what is in the folder.';
+export const SANDBOX_NOTE = [
+  'You are running inside an Agent Hub sandbox (a Linux container). Your task folder is /work.',
+  'IMPORTANT — saving your work: do NOT use git at all (no git status, add, commit, diff or log). Git cannot see this project\'s history from inside the sandbox, so git commands fail here, and that is expected, not a problem. Agent Hub commits everything you changed in /work automatically as soon as you finish your turn. Never tell the boss that you "could not commit" or that "git fails": your work IS saved.',
+  'To see what you changed, read the files or compare them yourself. In your final reply, list the files you created or changed.',
+  'There is no internet access except to Claude itself: package installs that need the internet will fail, so work with what is already in the folder.',
+].join('\n');
 
 // The links (symlinks) inside a worktree, as seen from Linux (Windows can't read links made there). Paths relative to it.
 export function listSymlinks(dir) {

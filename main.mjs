@@ -223,6 +223,15 @@ async function start() {
     webPreferences: { preload: path.join(HERE, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false } });
   lockNavigation(win, url => url === APP_URL || url.startsWith(APP_URL + '#'));
   win.on('closed', () => { win = null; });
+  // Ctrl + / Ctrl - / Ctrl 0 zoom the whole window (the menu bar is hidden, so these are handled here). Remembered.
+  const zoomKey = path.join(app.getPath('userData'), 'zoom.json');
+  win.webContents.on('did-finish-load', () => { try { win.webContents.setZoomLevel(JSON.parse(fs.readFileSync(zoomKey, 'utf8')).level || 0); } catch {} });
+  win.webContents.on('before-input-event', (e, inp) => {
+    if (inp.type !== 'keyDown' || !(inp.control || inp.meta) || inp.alt) return;
+    const k = inp.key, wc = win.webContents; let lvl = wc.getZoomLevel();
+    if (k === '=' || k === '+') lvl = Math.min(4, lvl + 0.5); else if (k === '-' || k === '_') lvl = Math.max(-3, lvl - 0.5); else if (k === '0') lvl = 0; else return;
+    e.preventDefault(); wc.setZoomLevel(lvl); try { fs.writeFileSync(zoomKey, JSON.stringify({ level: lvl })); } catch {}
+  });
   win.webContents.on('did-finish-load', () => healthy('window'));
   win.webContents.on('render-process-gone', (_e, d) => reportCrash('window', `The window crashed (${d.reason}, exit code ${d.exitCode}).`));
   win.webContents.on('console-message', (...a) => { const d = a[0]?.message !== undefined ? a[0] : { level: a[1], message: a[2], sourceId: a[4] }; if ((d.level === 'error' || d.level === 3) && /Uncaught|TypeError|ReferenceError|SyntaxError/.test(d.message)) reportCrash('window', `${d.message}${d.sourceId ? ' (' + String(d.sourceId).split('/').pop() + ')' : ''}`); });

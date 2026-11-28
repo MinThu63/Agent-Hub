@@ -361,7 +361,7 @@ function remoteChat(projectId) {
   const st = p.state || {}, log = st.pm?.log || [];
   const items = [];
   for (const e of log.slice(-80)) {
-    if (e.kind === 'user') items.push({ id: e.id, t: e.t, from: 'boss', phone: /^\[from the boss's phone\] /.test(e.text), text: String(e.text || '').replace(/^\[from the boss's phone\] /, '').slice(0, 6000) });
+    if (e.kind === 'user') items.push({ id: e.id, t: e.t, from: 'boss', images: (e.images || []).slice(0, 4), phone: /^\[from the boss's phone\] /.test(e.text), text: String(e.text || '').replace(/^\[from the boss's phone\] /, '').slice(0, 6000) });
     else if (e.kind === 'text') {
       if (e.text) items.push({ id: e.id, t: e.t, from: 'pm', text: String(e.text).slice(0, 8000) });
       for (const [bi, b] of (e.blocks || []).entries()) {
@@ -380,7 +380,7 @@ function remoteAgent(projectId, branch) {
   const a = w.agent, items = [];
   for (const e of (a.log || []).slice(-120)) {
     const kind = { user: 'boss', text: 'agent', note: 'note', tool: 'tool', ask: 'ask', sub: 'tool' }[e.kind]; if (!kind) continue;
-    items.push({ id: e.id, t: e.t, from: kind, text: String(e.text || '').replace(/^\[from the boss's phone\] /, '').slice(0, kind === 'tool' ? 200 : 6000), res: e.res || '' });
+    items.push({ id: e.id, t: e.t, from: kind, images: (e.images || []).slice(0, 4), text: String(e.text || '').replace(/^\[from the boss's phone\] /, '').slice(0, kind === 'tool' ? 200 : 6000), res: e.res || '' });
   }
   const rv = a.review;
   return { project: p.id, projectName: p.name, branch, status: a.status, role: a.role || 'builder', task: String(a.task || '').slice(0, 200), prompt: String(a.prompt || '').slice(0, 3000),

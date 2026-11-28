@@ -75,6 +75,11 @@
   /* composer */
   #composer{flex:none;display:none;gap:8px;align-items:flex-end;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px);border-top:1px solid var(--line);background:var(--bg)}
   #composer textarea{flex:1;resize:none;max-height:140px;min-height:42px;font-size:16px;line-height:1.35;font-family:inherit;padding:10px 14px;border-radius:21px;border:1px solid var(--line);background:var(--card);color:var(--ink);outline:none}
+  #pic{width:42px;height:42px;border-radius:50%;background:var(--soft);font-size:19px;flex:none}
+  #pics{flex:none;display:flex;gap:8px;padding:8px 12px 0;border-top:1px solid var(--line);background:var(--bg)}#pics[hidden]{display:none}
+  #pics .pc{position:relative}#pics img{width:60px;height:60px;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block}
+  #pics button{position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:13px;line-height:22px}
+  .b .shot{display:block;max-width:100%;max-height:260px;border-radius:12px;margin:2px 0 6px}
   #mic{width:42px;height:42px;border-radius:50%;background:var(--soft);font-size:19px;flex:none}#mic.on{background:var(--danger);color:#fff;animation:pulse 1.2s infinite}
   @keyframes pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--danger) 60%,transparent)}50%{box-shadow:0 0 0 8px transparent}}
   .paste{display:flex;gap:8px;margin-top:12px}.paste input{flex:1;min-width:0;font-size:16px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
@@ -94,7 +99,8 @@
 <div id="banner"></div>
 <div id="tabs"><button data-tab="chat" class="on">Chat</button><button data-tab="team">Team</button></div>
 <div id="view"><div class="empty">Connecting…</div></div>
-<div id="composer"><button id="mic" aria-label="Speak" hidden>🎤</button><textarea id="msg" rows="1" placeholder="Message the PM…" enterkeyhint="send"></textarea><button id="send" aria-label="Send">↑</button></div>
+<div id="pics" hidden></div>
+<div id="composer"><button id="pic" aria-label="Add a photo">📷</button><input type="file" id="picFile" accept="image/*" multiple hidden><button id="mic" aria-label="Speak" hidden>🎤</button><textarea id="msg" rows="1" placeholder="Message the PM…" enterkeyhint="send"></textarea><button id="send" aria-label="Send">↑</button></div>
 <div id="ro"></div>
 <div id="sheetBg"></div><div id="sheet"><div class="grab"></div><button id="mNotify">Turn on notifications</button><button id="mRefresh">Refresh</button><button id="mStop" class="danger">Stop every agent</button><button id="mUnpair">Unpair this phone</button><button id="mClose">Close</button></div>
 <div id="toast"></div>
@@ -122,6 +128,7 @@
         paired=true;
         return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('Error '+r.status));return j})})}
   // light markdown: everything is escaped first, so nothing in a message can become HTML
+  function shots(list){return (list||[]).filter(function(s){return /^data:image\/(jpeg|png|webp);base64,/.test(s)}).map(function(s){return '<img class="shot" src="'+esc(s)+'" alt="photo">'}).join('')}
   function md(t){
     var lines=esc(t).split('\n'),out=[],list=null,code=false,buf=[];
     var inl=function(s){return s.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,!?:;]|$)/g,'$1<i>$2</i>')};
@@ -166,12 +173,22 @@
   $('#back').onclick=function(){if(route.screen==='agent')go('p/'+route.id+'/team');else go('')};
   // composer: the PM on a project, the agent on an agent screen
   var ta=$('#msg');
-  ta.addEventListener('input',function(){ta.style.height='auto';ta.style.height=Math.min(140,ta.scrollHeight)+'px';$('#send').disabled=!ta.value.trim()});
+  ta.addEventListener('input',function(){ta.style.height='auto';ta.style.height=Math.min(140,ta.scrollHeight)+'px';$('#send').disabled=!ta.value.trim()&&!PICS.length});
+  // ---- photos: from the library or the camera; shrunk on the phone (max 1600 px) so they send quickly ----
+  var PICS=[];
+  function shrink(file,max,q){return createImageBitmap(file).then(function(b){var k=Math.min(1,max/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=Math.round(b.width*k);c.height=Math.round(b.height*k);var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(b,0,0,c.width,c.height);return c.toDataURL('image/jpeg',q)})}
+  function renderPics(){var box=$('#pics');box.hidden=!PICS.length;box.innerHTML=PICS.map(function(p,i){return '<div class="pc"><img src="'+p.thumb+'" alt=""><button data-rmpic="'+i+'" aria-label="Remove">×</button></div>'}).join('');$('#send').disabled=!ta.value.trim()&&!PICS.length}
+  $('#pics').addEventListener('click',function(e){var b=e.target.closest('[data-rmpic]');if(b){PICS.splice(+b.dataset.rmpic,1);renderPics()}});
+  $('#pic').onclick=function(){$('#picFile').click()};
+  $('#picFile').onchange=function(e){var fs=[].slice.call(e.target.files||[]).filter(function(f){return /^image\//.test(f.type)});e.target.value='';
+    fs.reduce(function(pr,f){return pr.then(function(){if(PICS.length>=4){toast('At most 4 photos per message');return}return Promise.all([shrink(f,1600,.82),shrink(f,240,.7)]).then(function(r){PICS.push({mime:'image/jpeg',data:r[0].split(',')[1],thumb:r[1]})}).catch(function(){toast('Could not read that photo')})})},Promise.resolve()).then(renderPics)};
   ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&window.matchMedia('(pointer:fine)').matches){e.preventDefault();sendMsg()}});
   $('#send').onclick=sendMsg;
-  function sendMsg(){var t=ta.value.trim();if(!t)return;var p=route.id;
-    var body=route.screen==='agent'?{type:'agent_send',project:p,branch:route.branch,text:t}:{type:'pm',project:p,text:t};
-    pending.push({key:route.screen+p+(route.branch||''),text:t,t:Date.now()});ta.value='';ta.style.height='auto';$('#send').disabled=true;render(true,true);
+  function sendMsg(){var t=ta.value.trim();if(!t&&!PICS.length)return;var p=route.id,imgs=PICS.slice();
+    var body=route.screen==='agent'?{type:'agent_send',project:p,branch:route.branch,text:t,images:imgs}:{type:'pm',project:p,text:t,images:imgs};
+    if(!t)t='Please look at the attached image(s).';
+    pending.push({key:route.screen+p+(route.branch||''),text:t,thumbs:imgs.map(function(i){return i.thumb}),t:Date.now()});PICS=[];renderPics();ta.value='';ta.style.height='auto';$('#send').disabled=true;render(true,true);
+    if(imgs.length)toast('Sending '+imgs.length+' photo'+(imgs.length>1?'s':'')+'…');
     api('act',body).then(function(){setTimeout(poll,400)}).catch(function(e){toast(e.message);pending=pending.filter(function(x){return x.text!==t});render(true)})}
   // menu
   function sheet(on){$('#sheet').classList.toggle('on',on);$('#sheetBg').style.display=on?'block':'none'}
@@ -222,11 +239,11 @@
     var h='<div class="msgs">',items=CHAT.items;
     if(!items.length)h+='<div class="empty">Tell the PM what you want built. It plans the work, and you approve it here.</div>';
     items.forEach(function(e){
-      if(e.from==='boss')h+='<div class="b me md">'+md(e.text)+'<span class="t">'+(e.phone?'📱 ':'')+hhmm(e.t)+'</span></div>';
+      if(e.from==='boss')h+='<div class="b me md">'+shots(e.images)+md(e.text)+'<span class="t">'+(e.phone?'📱 ':'')+hhmm(e.t)+'</span></div>';
       else if(e.from==='pm')h+='<div class="b pm md">'+md(e.text)+'<span class="t">'+hhmm(e.t)+'</span></div>';
       else if(e.from==='note')h+='<div class="note">'+esc(e.text)+'</div>';
       else if(e.from==='card')h+=cardHtml(e.card,p.id,false)});
-    pending.filter(function(x){return x.key==='project'+p.id}).forEach(function(x){h+='<div class="b me pending">'+esc(x.text)+'<span class="t">sending…</span></div>'});
+    pending.filter(function(x){return x.key==='project'+p.id}).forEach(function(x){h+='<div class="b me pending">'+shots(x.thumbs)+esc(x.text)+'<span class="t">sending…</span></div>'});
     if(p.pm.status==='thinking'||pending.some(function(x){return x.key==='project'+p.id}))h+='<div class="typing"><i></i><i></i><i></i> PM is thinking</div>';
     return h+'</div>'}
   function teamHtml(p){
@@ -250,12 +267,12 @@
     if(a.req)h+='<code class="cmd" style="margin-top:12px">'+esc(String(a.req.text).replace(/^Run: /,''))+'</code>';
     h+='</div><div class="msgs">';
     a.items.forEach(function(e){
-      if(e.from==='boss')h+='<div class="b me md">'+md(e.text)+'<span class="t">'+hhmm(e.t)+'</span></div>';
+      if(e.from==='boss')h+='<div class="b me md">'+shots(e.images)+md(e.text)+'<span class="t">'+hhmm(e.t)+'</span></div>';
       else if(e.from==='agent')h+='<div class="b pm md">'+md(e.text)+'<span class="t">'+hhmm(e.t)+'</span></div>';
       else if(e.from==='tool')h+='<div class="tool">• <code>'+esc(e.text)+'</code></div>';
       else if(e.from==='ask')h+='<div class="note">Asked: '+esc(e.text)+(e.res?' — '+esc(e.res):'')+'</div>';
       else h+='<div class="note">'+esc(e.text)+'</div>'});
-    pending.filter(function(x){return x.key==='agent'+p.id+a.branch}).forEach(function(x){h+='<div class="b me pending">'+esc(x.text)+'<span class="t">sending…</span></div>'});
+    pending.filter(function(x){return x.key==='agent'+p.id+a.branch}).forEach(function(x){h+='<div class="b me pending">'+shots(x.thumbs)+esc(x.text)+'<span class="t">sending…</span></div>'});
     if(a.status==='running')h+='<div class="typing"><i></i><i></i><i></i> working</div>';
     return h+'</div>'}
   function render(force,scrollEnd){

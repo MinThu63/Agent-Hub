@@ -19,7 +19,7 @@ let n = 0;
 export function query({ prompt, options = {} }) {
   const signal = options.abortController?.signal, sid = options.resume || `fake-${process.pid}-${++n}`;
   const tools = Object.fromEntries((options.mcpServers?.hub?.tools || []).map(t => [t.name, t.call]));
-  async function* messages() { if (typeof prompt === 'string') yield prompt; else for await (const m of prompt) yield typeof m.message.content === 'string' ? m.message.content : JSON.stringify(m.message.content); }
+  async function* messages() { if (typeof prompt === 'string') yield prompt; else for await (const m of prompt) yield typeof m.message.content === 'string' ? m.message.content : m.message.content.map(b => b.type === 'text' ? b.text : b.type === 'image' ? `[IMAGE ${b.source?.media_type} ${b.source?.data?.length}]` : JSON.stringify(b)).join(' '); }
   const assistant = (text, extra = {}) => ({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: `msg-${++n}`, role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 100, output_tokens: 20 } }, ...extra });
   const toolUse = (name, input) => ({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: `msg-${++n}`, role: 'assistant', content: [{ type: 'tool_use', id: `tu-${n}`, name, input }], usage: { input_tokens: 50, output_tokens: 10 } } });
   return (async function* () {
@@ -50,6 +50,7 @@ export function query({ prompt, options = {} }) {
         } else if (cmd === 'FAIL') { yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: arg, session_id: sid }; said.length = 0; said.push('__failed'); break; }
         else if (cmd === 'LESSON' && tools.save_lesson) { const r = await tools.save_lesson({ text: arg }); said.push(`${r.isError ? 'TOOL ERROR' : 'TOOL OK'}: ${r.content[0].text}`); }
         else if (cmd === 'SHOW_INSTRUCTIONS') said.push('INSTRUCTIONS: ' + String(options.systemPrompt?.append || 'none').replace(/\n/g, ' | '));
+        else if (cmd === 'SEE_IMAGES') said.push('SAW ' + ((text.match(/\[IMAGE [^\]]+\]/g) || []).join(', ') || 'no images'));
         else if ((cmd === 'PLAN' || cmd === 'ACTIONS') && tools[cmd === 'PLAN' ? 'propose_plan' : 'propose_actions']) {
           yield toolUse(cmd === 'PLAN' ? 'mcp__hub__propose_plan' : 'mcp__hub__propose_actions', {});
           const r = await tools[cmd === 'PLAN' ? 'propose_plan' : 'propose_actions'](JSON.parse(arg));

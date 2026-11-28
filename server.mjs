@@ -499,7 +499,8 @@ async function runClaude(a) {
   const calls = new Map(); // tool_use id of an Agent call -> {type, description}
   async function* inputs() {
     for (;;) { const t = await a.next(); if (t === null) return;
-      yield { type: 'user', message: { role: 'user', content: t }, parent_tool_use_id: null }; }
+      const content = typeof t === 'string' || !t?.images?.length ? (typeof t === 'string' ? t : t.text) : [{ type: 'text', text: t.text || 'See the attached image(s).' }, ...t.images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } }))];
+      yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }; }
   }
   const model = a.pm ? settings.modelPm : a.model || settings.modelBuilder;
   a.model = model;
@@ -745,8 +746,23 @@ function resumeAgent(branch, raw) {
 }
 
 // Send a follow-up message to a running or finished agent.
-function sendToAgent(branch, raw) {
-  const a = agents.get(branch), text = (raw || '').trim();
+// Pictures the boss attached (pasted screenshots, photos): checked, then sent to Claude with the message. A small
+// preview (made by the sender) is kept in the chat history; the full image only goes to Claude.
+const IMG_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+function cleanImages(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  if (list.length > 4) throw new Error('At most 4 images per message.');
+  return list.map(i => {
+    const mime = String(i?.mime || ''), data = String(i?.data || '');
+    if (!IMG_TYPES.includes(mime)) throw new Error('Images must be JPEG, PNG, GIF or WebP.');
+    if (!/^[A-Za-z0-9+/]+=*$/.test(data) || data.length > 7_000_000) throw new Error('An image is too big (at most 5 MB).');
+    const thumb = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(String(i.thumb || '')) && i.thumb.length < 80000 ? i.thumb : '';
+    return { mime, data, thumb };
+  });
+}
+const logImages = (entry, imgs) => { if (imgs.length) entry.images = imgs.map(i => i.thumb).filter(Boolean); return entry; };
+function sendToAgent(branch, raw, images = []) {
+  const a = agents.get(branch), imgs = cleanImages(images), text = (raw || '').trim() || (imgs.length ? 'Please look at the attached image(s).' : '');
   if (!a) throw new Error('No agent on this branch');
   if (!text) return;
   if (a.status === 'idle') throw new Error(`${a.name} has stopped — resume it first`);
@@ -754,9 +770,9 @@ function sendToAgent(branch, raw) {
   if (a.status === 'done' && workingCount() >= settings.maxAgents) throw new Error(`${workingCount()} agents are already working (the limit is ${settings.maxAgents}). Send this when one finishes, or raise the limit in Settings.`);
   checkBudget();
   if (a.req) pending.get(a.req.id)?.(false); // replying instead of approving = deny, then redirect
-  a.lastPrompt = text; addLog(a, text, 'user');
+  a.lastPrompt = text; logImages(addLog(a, text, 'user'), imgs);
   if (a.status !== 'running') a.since = Date.now();
-  a.status = 'running'; a.task = 'Thinking…'; a.push(text);
+  a.status = 'running'; a.task = 'Thinking…'; a.push(imgs.length ? { text, images: imgs } : text);
 }
 
 // ---------- reviewer: a read-only second opinion on a finished branch ----------
@@ -1060,14 +1076,15 @@ async function statusText() {
   return lvl + ap + lim + cap + (queued.length ? `Waiting to be merged by autopilot:\n${queued.join('\n')}\n` : '') + (out.length ? out.join('\n') + (overlaps.length ? '\nFile overlaps between branches:\n' + overlaps.join('\n') : '') : '(no worker agents yet)') + mergedTxt;
 }
 
-async function sendToPm(raw) {
-  const text = (raw || '').trim(); if (!text) return;
+async function sendToPm(raw, images = []) {
+  const imgs = cleanImages(images), text = (raw || '').trim() || (imgs.length ? 'Please look at the attached image(s).' : ''); if (!text) return;
   checkBudget();
   if (limitTimer && plan.status === 'rejected') throw new Error(`The Claude usage limit is reached; the PM can answer again after ${new Date(plan.resetsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`);
   const p = ensurePm();
-  addLog(p, text, 'user'); p.status = 'running'; p.task = 'Thinking…'; p.since ||= Date.now();
+  logImages(addLog(p, text, 'user'), imgs); p.status = 'running'; p.task = 'Thinking…'; p.since ||= Date.now();
   const pre = p.briefing ? p.briefing + '\n\n' : ''; p.briefing = '';
-  p.push(`${pre}${text}\n\n<status>\n${await statusText()}\n</status>`); broadcast();
+  const full = `${pre}${text}\n\n<status>\n${await statusText()}\n</status>`;
+  p.push(imgs.length ? { text: full, images: imgs } : full); broadcast();
 }
 
 // Worker events are batched and handed to the PM so it can brief the boss.
@@ -1406,7 +1423,7 @@ async function action(msg) {
     case 'resolve': { const f = pending.get(msg.id); if (f) { const ag = [...agents.values()].find(x => x.req?.id === msg.id); events.add({ kind: 'approval', agent: ag?.branch || '', action: ag?.req?.text || '', allowed: !!msg.allow, by: msg.via || 'desktop' }); f(!!msg.allow); } return; }
     case 'send': { const ag = agents.get(branch); if (ag) ag.halted = false; }
       if (msg.by === 'remote') events.add({ kind: 'remote', action: 'message', to: branch, text: String(msg.text || '').slice(0, 200) });
-      return branch === '@pm' ? sendToPm(msg.text) : sendToAgent(branch, msg.text);
+      return branch === '@pm' ? sendToPm(msg.text, msg.images) : sendToAgent(branch, msg.text, msg.images);
     case 'stop_all': return stopAll(msg.by || 'desktop');
     case 'gate_ack': { // the boss confirms findings on the Changes tab
       const g = await gateFindings(branch); if (!['secrets', 'risky'].includes(msg.what)) throw new Error('Unknown confirmation');

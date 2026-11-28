@@ -35,11 +35,13 @@ export function remoteAction(body, project) {
   // Working with one agent: a message, resume, a review, or merging its branch (the merge gate still decides).
   const br = String(body.branch || '');
   if (['agent_send', 'resume', 'review', 'merge'].includes(t) && branchProblem(br, '')) throw new Error('Unknown branch');
-  if (t === 'agent_send') { const text = String(body.text || '').trim().slice(0, 4000); if (!text) throw new Error('Empty message'); return { type: 'send', branch: br, text: `[from the boss's phone] ${text}`, by: 'remote' }; }
+  // photos from the phone ride along (the project server checks their type and size)
+  const images = Array.isArray(body.images) ? body.images.slice(0, 4).map(i => ({ mime: String(i?.mime || ''), data: String(i?.data || ''), thumb: String(i?.thumb || '') })) : [];
+  if (t === 'agent_send') { const text = String(body.text || '').trim().slice(0, 4000); if (!text && !images.length) throw new Error('Empty message'); return { type: 'send', branch: br, text: `[from the boss's phone] ${text || 'Please look at the attached image(s).'}`, images, by: 'remote' }; }
   if (t === 'resume') return { type: 'resume', branch: br, text: String(body.text || '').slice(0, 2000), by: 'remote' };
   if (t === 'review') return { type: 'review', branch: br, by: 'remote' };
   if (t === 'merge') return { type: 'merge', branch: br, by: 'remote' };
-  if (t === 'pm') { const text = String(body.text || '').trim().slice(0, 4000); if (!text) throw new Error('Empty message'); return { type: 'send', branch: '@pm', text: `[from the boss's phone] ${text}`, by: 'remote' }; }
+  if (t === 'pm') { const text = String(body.text || '').trim().slice(0, 4000); if (!text && !images.length) throw new Error('Empty message'); return { type: 'send', branch: '@pm', text: `[from the boss's phone] ${text || 'Please look at the attached image(s).'}`, images, by: 'remote' }; }
   if (t === 'resolve') return { type: 'resolve', id: String(body.id || ''), allow: body.allow === true, via: 'remote' };
   // The PM's proposals: approve or dismiss a plan (all tasks or one), approve or skip proposed actions (all or one).
   // Merges still go through the merge gate in code, exactly as from the desktop.
@@ -79,7 +81,7 @@ export function startRemote(opts) {
   const cookieToken = req => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]{20,100})`).exec(String(req.headers.cookie || '')); return m ? m[1] : ''; };
   const sec = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...(secure ? { 'strict-transport-security': 'max-age=31536000' } : {}) };
   const json = (res, code, obj, extra = {}) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...sec, ...extra }); res.end(JSON.stringify(obj)); };
-  const readBody = async req => { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 20000) throw Object.assign(new Error('Too large'), { code: 413 }); } try { return JSON.parse(raw); } catch { throw Object.assign(new Error('Bad request'), { code: 400 }); } };
+  const readBody = async (req, max = 20000) => { let raw = ''; for await (const c of req) { raw += c; if (raw.length > max) throw Object.assign(new Error('Too large'), { code: 413 }); } try { return JSON.parse(raw); } catch { throw Object.assign(new Error('Bad request'), { code: 400 }); } };
   const handler = async (req, res) => {
     const who = req.socket.remoteAddress || '?';
     try {
@@ -123,7 +125,7 @@ export function startRemote(opts) {
         if (url.pathname === '/api/push/test') { const r = await opts.push.test(String(body.endpoint || '')); return json(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: r.error || 'The push service refused it' }); }
       }
       if (req.method === 'POST' && url.pathname === '/api/act') {
-        const body = await readBody(req);
+        const body = await readBody(req, 16_000_000); // messages may carry up to 4 photos (the phone shrinks them first)
         const state = opts.getState(), project = state.projects.find(p => p.id === body.project);
         let msg; try { msg = remoteAction(body, project); } catch (e) { opts.log?.({ kind: 'remote_refused', from: who, project: project?.name || '', action: String(body.type || '').slice(0, 40), why: e.message.slice(0, 120) }); return json(res, 403, { error: e.message }); }
         opts.log?.({ kind: 'remote_action', from: who, project: project?.name || '', action: body.type, branch: body.branch || '' });

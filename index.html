@@ -124,7 +124,9 @@
   .tabs{display:flex;border-bottom:1px solid var(--line)}
   .tabs button{flex:1;border:0;border-radius:0;background:none;padding:8px;border-bottom:2px solid transparent;color:var(--dim)}
   .tabs button.on{border-bottom-color:var(--accent);color:var(--text);font-weight:600}
-  #pb{flex:1;overflow:auto;padding:12px}
+  #pb{flex:1;overflow:auto;padding:12px;zoom:var(--chat-zoom,1)}
+  #chatIn{font-size:calc(14px * var(--chat-zoom,1))}
+  .tsz{display:flex;gap:2px;margin-right:4px}.tsz button{min-width:30px;padding:3px 6px;font-size:12px;line-height:1.2}
   .b{max-width:92%;padding:8px 11px;border-radius:12px;margin:8px 0;white-space:pre-wrap;word-break:break-word}
   .b.user{margin-left:auto;background:var(--t-accent);color:var(--user-text)}.b.ag{background:var(--bubble)}
   .tl{font:11px monospace;color:var(--dim);padding:2px 0 2px 8px;border-left:2px solid var(--line);margin:4px 0;word-break:break-all}
@@ -133,6 +135,11 @@
   .res.allowed{color:var(--done)}.res.denied{color:var(--danger)}
   .note{text-align:center;color:var(--dim);font-size:12px;margin:8px 0}
   .think{color:var(--dim);font-style:italic;margin:6px 0}
+  #chatImgs{display:flex;gap:8px;flex-wrap:wrap;padding:8px 10px 0;border-top:1px solid var(--line)}#chatImgs[hidden]{display:none}
+  #chatImgs .ci{position:relative}#chatImgs img{width:58px;height:58px;object-fit:cover;border-radius:8px;border:1px solid var(--line);display:block}
+  #chatImgs .ci button{position:absolute;top:-7px;right:-7px;width:20px;height:20px;padding:0;border-radius:50%;font-size:12px;line-height:18px}
+  #chatAttach{padding:6px 9px;font-size:16px}#panel.drop{outline:2px dashed var(--t-accent);outline-offset:-6px}
+  .b .cimg{display:block;max-width:240px;max-height:240px;border-radius:8px;margin:2px 0 6px;cursor:zoom-in}
   #composer{border-top:1px solid var(--line);padding:10px;display:flex;gap:8px;align-items:flex-end}
   #composer textarea{height:44px;resize:none;max-height:140px}
   .file{border:1px solid var(--line);border-radius:8px;margin-bottom:6px;overflow:hidden;background:var(--card)}
@@ -401,7 +408,8 @@
     <div id="pb"></div>
     <div id="pf"></div>
     <div id="tpl" hidden></div>
-    <form id="composer"><textarea id="chatIn" rows="1"></textarea><button class="pri" id="chatSend" type="submit">Send</button></form>
+    <div id="chatImgs" hidden></div>
+    <form id="composer"><button type="button" id="chatAttach" title="Attach images — or paste (Ctrl+V) or drop them here">📎</button><input type="file" id="chatFile" accept="image/*" multiple hidden><textarea id="chatIn" rows="1"></textarea><button class="pri" id="chatSend" type="submit">Send</button></form>
   </section>
   <div id="scrim" aria-hidden="true"></div>
 </div>
@@ -1381,7 +1389,7 @@ function setTab(t){TAB=t;FORCE_BOTTOM=t==='chat';if(t==='changes')askChanges();r
 
 function chatHtml(a){
   const h=a.log.map(l=>{
-    if(l.kind==='user')return `<div class="b user">${esc(l.text)}</div>`;
+    if(l.kind==='user')return `<div class="b user">${(l.images||[]).map(src=>`<img class="cimg" src="${esc(src)}" alt="attached image">`).join('')}${esc(l.text)}</div>`;
     if(l.kind==='text')return (l.text?`<div class="b ag md">${mdLite(l.text)}</div>`:'')+(l.blocks||[]).map((b,bi)=>b.type==='plan'?planHtml(l,bi,b):actionsHtml(l,bi,b)).join('');
     if(l.kind==='tool')return `<div class="tl">${esc(l.text)}</div>`;
     if(l.kind==='sub')return subCard(a,l);
@@ -1484,7 +1492,7 @@ function renderPanel(){
   if(!a){PANEL=null;p.hidden=true;toast('That agent session has ended');return}
   p.hidden=false;
   const H=HARNESS[a.h]||{c:'#444',l:'?'},d=CH[PANEL];
-  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${isPm?'PM — your project manager':esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${isPm&&a.status==='done'?'Ready':STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${!isPm&&S.pm?'<button id="ptopm">← PM</button>':''}${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}${a.status==='idle'&&!isPm?'<button id="presume" class="ok">Resume</button>':''}<button id="pclose" title="Close (Esc)">×</button></div>
+  $('#ph').innerHTML=`<div class="phtop"><span class="av" style="background:${H.c}">${H.l}</span><div style="flex:1;min-width:0"><b>${isPm?'PM — your project manager':esc(PANEL)}</b><div class="m"><span class="badge s-${SC[a.status]}"></span>${isPm&&a.status==='done'?'Ready':STATUS_TXT[a.status]}${a.status==='idle'&&a.error?' — '+esc(a.error):''}</div></div>${!isPm&&S.pm?'<button id="ptopm">← PM</button>':''}${a.status==='running'||a.status==='waiting'?'<button id="pstop">Stop</button>':''}${a.status==='idle'&&!isPm?'<button id="presume" class="ok">Resume</button>':''}<span class="tsz"><button id="tszDown" title="Smaller chat text">A−</button><button id="tszUp" title="Bigger chat text">A+</button></span><button id="pclose" title="Close (Esc)">×</button></div>
     ${isPm?`${teamStrip()}`:`<div class="ptask">“${esc(a.prompt)}”</div>
     <div class="tabs"><button class="${TAB==='chat'?'on':''}" data-tab="chat">Conversation</button><button class="${TAB==='changes'?'on':''}" data-tab="changes">Changes${d&&!d.error?' · '+d.files.length:''}</button></div>`}`;
   $('#pclose').onclick=closePanel;
@@ -1532,11 +1540,39 @@ function renderPanel(){
   // composer
   const ci=$('#chatIn'),dead=a.status==='idle'&&!isPm; // a stopped PM simply restarts on the next message
   $('#composer').style.display=TAB==='chat'?'':'none';renderTpl();
+  $('#chatImgs').hidden=TAB!=='chat'||!CHAT_IMGS.length;
   ci.disabled=dead;$('#chatSend').disabled=dead;
   ci.placeholder=isPm?(wide()?'Tell the PM what you want built…  (Enter to send)':'Tell the PM what you want…'):dead?'This agent is stopped — press Resume to continue it':a.status==='waiting'?'Not allowing it? Tell the agent what to do instead…':a.status==='running'?'Add instructions — it reads them on its next step…':'Ask a follow-up…  (Enter to send)';
 }
-function sendChat(){const ci=$('#chatIn'),t=ci.value.trim();if(!t||!PANEL)return;
-  send({type:'send',branch:PANEL,text:t});ci.value='';ci.style.height='';FORCE_BOTTOM=true}
+// Chat text size (A− / A+ in the chat panel), remembered on this computer. Ctrl + / Ctrl − zoom the whole window.
+const ZOOMS=[.85,1,1.15,1.3,1.45,1.6];
+function chatZoom(step){let i=ZOOMS.indexOf(+(localStorage.getItem('ag-chat-zoom')||1));if(i<0)i=1;i=Math.max(0,Math.min(ZOOMS.length-1,i+step));try{localStorage.setItem('ag-chat-zoom',String(ZOOMS[i]))}catch{}document.documentElement.style.setProperty('--chat-zoom',ZOOMS[i]);return ZOOMS[i]}
+chatZoom(0);
+document.addEventListener('click',e=>{if(e.target.id==='tszUp')toast('Chat text '+Math.round(chatZoom(1)*100)+'%');else if(e.target.id==='tszDown')toast('Chat text '+Math.round(chatZoom(-1)*100)+'%')});
+// ---- images in the chat: paste, drop or attach; shrunk here (max 1600 px) before they go to Claude ----
+let CHAT_IMGS=[];
+async function shrinkImage(file,max,quality){
+  const bmp=await createImageBitmap(file);const k=Math.min(1,max/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);
+  const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(bmp,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',quality)}
+async function addChatImages(files){
+  for(const f of [...files].filter(f=>/^image\//.test(f.type))){
+    if(CHAT_IMGS.length>=4){toast('At most 4 images per message',true);break}
+    try{const full=await shrinkImage(f,1600,.85),thumb=await shrinkImage(f,240,.7);
+      CHAT_IMGS.push({mime:'image/jpeg',data:full.split(',')[1],thumb,name:f.name||'image'})}catch{toast('Could not read that image',true)}}
+  renderChatImgs()}
+function renderChatImgs(){const box=$('#chatImgs');box.hidden=!CHAT_IMGS.length;
+  box.innerHTML=CHAT_IMGS.map((im,i)=>`<div class="ci"><img src="${im.thumb}" alt=""><button type="button" data-rmimg="${i}" title="Remove">×</button></div>`).join('');
+  box.querySelectorAll('[data-rmimg]').forEach(b=>b.onclick=()=>{CHAT_IMGS.splice(+b.dataset.rmimg,1);renderChatImgs()})}
+$('#chatAttach').onclick=()=>$('#chatFile').click();
+$('#chatFile').onchange=e=>{addChatImages(e.target.files);e.target.value=''};
+$('#chatIn').addEventListener('paste',e=>{const fs=[...(e.clipboardData?.files||[])];if(fs.some(f=>/^image\//.test(f.type))){e.preventDefault();addChatImages(fs)}});
+$('#panel').addEventListener('dragover',e=>{if([...e.dataTransfer.items].some(i=>i.kind==='file')){e.preventDefault();$('#panel').classList.add('drop')}});
+$('#panel').addEventListener('dragleave',e=>{if(e.target===$('#panel'))$('#panel').classList.remove('drop')});
+$('#panel').addEventListener('drop',e=>{$('#panel').classList.remove('drop');if(e.dataTransfer.files.length){e.preventDefault();addChatImages(e.dataTransfer.files)}});
+function sendChat(){const ci=$('#chatIn'),t=ci.value.trim();if((!t&&!CHAT_IMGS.length)||!PANEL)return;
+  send({type:'send',branch:PANEL,text:t,images:CHAT_IMGS.map(({mime,data,thumb})=>({mime,data,thumb}))});CHAT_IMGS=[];renderChatImgs();ci.value='';ci.style.height='';FORCE_BOTTOM=true}
 $('#composer').onsubmit=e=>{e.preventDefault();sendChat()};
 $('#chatIn').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendChat()}});
 $('#chatIn').addEventListener('input',e=>{const t=e.target;t.style.height='44px';t.style.height=Math.min(140,t.scrollHeight)+'px'});

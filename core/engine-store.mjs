@@ -40,3 +40,32 @@ export function pickEngine(appDir, store, env = process.env) {
   const v = engineVersion(appDir), p = v && storedEngine(store, v);
   return p && fs.existsSync(p) ? p : '';
 }
+
+// If the stored engine is gone, put it back from Agent Hub's own dev copy (any of `candidates` that is Agent Hub's
+// source and has the same engine version). Returns the restored path, or '' if no matching copy was found.
+export function restoreEngine(appDir, store, candidates = [], isSelf = () => true) {
+  const want = engineVersion(appDir); if (!want) return '';
+  for (const dir of candidates) {
+    try { if (isSelf(dir) && engineVersion(dir) === want) return stashEngine(dir, store); } catch {}
+  }
+  return '';
+}
+
+// Packaged Windows apps (MSIX, such as the Claude desktop app) silently redirect what they and the programs they
+// start write under AppData into a private copy (…\Packages\<app>\LocalCache\…). Files written that way are invisible
+// to Agent Hub when it is started normally. This writes a probe into `dir` and returns the packaged app's name if
+// the probe landed in such a private copy, else ''.
+export function redirectedBy(dir, env = process.env) {
+  if (process.platform !== 'win32' || !env.LOCALAPPDATA) return '';
+  const roots = [['Roaming', env.APPDATA], ['Local', env.LOCALAPPDATA]].filter(([, r]) => r);
+  const hit = roots.find(([, r]) => !path.relative(r, dir).startsWith('..') && !path.isAbsolute(path.relative(r, dir)));
+  if (!hit) return '';
+  const rel = path.relative(hit[1], dir), name = `.redirect-probe-${process.pid}-${Date.now()}`;
+  try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), ''); } catch { return ''; }
+  try {
+    const pk = path.join(env.LOCALAPPDATA, 'Packages');
+    for (const p of fs.existsSync(pk) ? fs.readdirSync(pk) : [])
+      if (fs.existsSync(path.join(pk, p, 'LocalCache', hit[0], rel, name))) return p.replace(/_[a-z0-9]{13}$/, '');
+    return '';
+  } finally { try { fs.rmSync(path.join(dir, name), { force: true }); } catch {} }
+}

@@ -33,3 +33,22 @@ test('installers leave the engine out', () => {
   const files = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).build.files;
   assert.ok(files.includes('!node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe'));
 });
+
+test('a missing engine is put back from Agent Hub\'s own dev copy (same version only)', async () => {
+  const { restoreEngine } = await import('../core/engine-store.mjs');
+  const store = tmp('engine'), installed = fakeApp('0.5.0', false);
+  const other = fakeApp('0.4.9'), self = fakeApp('0.5.0'), notSelf = fakeApp('0.5.0');
+  assert.equal(restoreEngine(installed, store, [other], () => true), '', 'a different version is not used');
+  assert.equal(restoreEngine(installed, store, [notSelf], d => d === self), '', 'only Agent Hub\'s own source');
+  const got = restoreEngine(installed, store, ['C:/nope', other, self], d => d === self || d === other);
+  assert.equal(got, storedEngine(store, '0.5.0')); assert.equal(fs.readFileSync(got, 'utf8'), 'engine 0.5.0');
+});
+
+test('writes outside AppData, or not redirected, are not reported as hidden', async () => {
+  const { redirectedBy } = await import('../core/engine-store.mjs');
+  const fakeLocal = tmp('local'); fs.mkdirSync(path.join(fakeLocal, 'Packages', 'Some.App_abcdefghijklm', 'LocalCache', 'Roaming'), { recursive: true });
+  const fakeRoaming = tmp('roaming');
+  assert.equal(redirectedBy(path.join(fakeRoaming, 'Agent Hub'), { APPDATA: fakeRoaming, LOCALAPPDATA: fakeLocal }), '');
+  assert.equal(redirectedBy(tmp('elsewhere'), { APPDATA: fakeRoaming, LOCALAPPDATA: fakeLocal }), '');
+  assert.deepEqual(fs.readdirSync(path.join(fakeRoaming, 'Agent Hub')), [], 'the probe file is cleaned up');
+});

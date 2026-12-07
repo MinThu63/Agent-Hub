@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { stashEngine } from './engine-store.mjs';
+import { stashEngine, redirectedBy } from './engine-store.mjs';
 
 const run = promisify(execFile);
 
@@ -36,6 +36,10 @@ function step(cmd, args, cwd, env, timeoutMs, log) {
 export async function buildRelease(repo, releasesDir, progress = () => {}) {
   const git = a => run('git', a, { cwd: repo, windowsHide: true }).then(r => r.stdout.trim());
   progress('check', 'Checking the dev copy…');
+  // A build started from inside a packaged app (such as Claude's own shell) would write the installer and engine into
+  // that app's private copy of AppData, where the installed Agent Hub can't see them. Refuse.
+  const by = redirectedBy(releasesDir);
+  if (by) throw new Error(`This build was started from inside ${by}, so Windows would hide the installer and the Claude engine in ${by}'s private folder, where Agent Hub can't see them. Build from Agent Hub itself (Settings → Releases), with Agent Hub started from the Start menu.`);
   if (await git(['status', '--porcelain'])) throw new Error('The dev copy has uncommitted changes. Commit or merge them first.');
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
   const mainName = (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/main']).catch(() => '')) ? 'main' : (await git(['rev-parse', '--verify', '--quiet', 'refs/heads/master']).catch(() => '')) ? 'master' : '';

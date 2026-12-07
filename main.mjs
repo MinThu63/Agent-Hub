@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { previewResponse, appCsp } from './lib.mjs';
-import { bootDecision, listReleases } from './core/release.mjs';
-import { pickEngine, engineVersion, storedEngine } from './core/engine-store.mjs';
+import { bootDecision, listReleases, isSelfRepo } from './core/release.mjs';
+import { pickEngine, engineVersion, storedEngine, restoreEngine, redirectedBy } from './core/engine-store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ICON = path.join(HERE, 'build', 'icon.png');
@@ -38,6 +38,13 @@ function hubEnv() {
   // PATH, else the one inside the app. If an installed app finds none, the agents say so clearly.
   if (!env.CLAUDE_BIN) env.CLAUDE_BIN = pickEngine(app.getAppPath(), ENGINE_STORE());
   const bundled = path.join(app.getAppPath(), 'node_modules', '@anthropic-ai', 'claude-agent-sdk-win32-x64', 'claude.exe');
+  // Self-repair: the stored engine is gone (deleted, or never really written), so copy it back from Agent Hub's own
+  // dev copy when that has the same engine version.
+  if (!env.CLAUDE_BIN && app.isPackaged && !fs.existsSync(bundled)) {
+    let dirs = []; try { dirs = JSON.parse(fs.readFileSync(path.join(env.AGENT_HUB_DATA, 'projects.json'), 'utf8')).map(p => p.path); } catch {}
+    const got = restoreEngine(app.getAppPath(), ENGINE_STORE(), dirs, isSelfRepo);
+    if (got) { env.CLAUDE_BIN = got; appendCrashLog({ kind: 'engine_restored', to: got }); }
+  }
   if (!env.CLAUDE_BIN && app.isPackaged && !fs.existsSync(bundled)) env.CLAUDE_BIN = storedEngine(ENGINE_STORE(), engineVersion(app.getAppPath()) || 'unknown');
   if (!env.CLAUDE_BIN) {
     try { env.CLAUDE_BIN = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim(); } catch {}
@@ -222,8 +229,10 @@ app.on('web-contents-created', (_e, wc) => {
   wc.on('will-attach-webview', e => e.preventDefault());
 });
 
+let REDIRECTED = '';
 async function start() {
   if (checkBoot()) return;
+  if (app.isPackaged) { REDIRECTED = redirectedBy(app.getPath('userData')); if (REDIRECTED) appendCrashLog({ kind: 'redirected', by: REDIRECTED }); }
   hardenSessions();
   startHub();
   win = new BrowserWindow({ width: 1400, height: 900, title: 'Agent Hub', icon: ICON, autoHideMenuBar: true,
@@ -240,6 +249,9 @@ async function start() {
     e.preventDefault(); wc.setZoomLevel(lvl); try { fs.writeFileSync(zoomKey, JSON.stringify({ level: lvl })); } catch {}
   });
   win.webContents.on('did-finish-load', () => healthy('window'));
+  // Started from inside a packaged app (e.g. from Claude's own shell)? Then Windows hides what this app writes under
+  // AppData in that app's private copy: settings, chats and releases would vanish once started normally. Say so.
+  if (app.isPackaged && REDIRECTED) win.webContents.once('did-finish-load', () => setTimeout(() => toWindow({ type: 'toast', error: true, msg: `Agent Hub was started from inside ${REDIRECTED}, so Windows keeps what it saves in ${REDIRECTED}'s private folder, hidden from Agent Hub later. Close Agent Hub and start it from the Start menu.` }), 3000));
   win.webContents.on('render-process-gone', (_e, d) => reportCrash('window', `The window crashed (${d.reason}, exit code ${d.exitCode}).`));
   win.webContents.on('console-message', (...a) => { const d = a[0]?.message !== undefined ? a[0] : { level: a[1], message: a[2], sourceId: a[4] }; if ((d.level === 'error' || d.level === 3) && /Uncaught|TypeError|ReferenceError|SyntaxError/.test(d.message)) reportCrash('window', `${d.message}${d.sourceId ? ' (' + String(d.sourceId).split('/').pop() + ')' : ''}`); });
   if (process.env.AGENT_HUB_SMOKE) smokeTest();

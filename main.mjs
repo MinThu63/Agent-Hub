@@ -204,10 +204,19 @@ function checkBoot() {
   appendCrashLog({ kind: 'rollback', from: app.getVersion(), to: d.to.version, reason: 'failed to start ' + (d.boot.attempts - 1) + ' times' });
   runInstaller(d.to.installer); return true;
 }
-function runInstaller(file) {
-  // Silent install, then the installer starts the app again. The current app quits so its files can be replaced.
-  spawn(file, ['/S', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  quitting = true; stopHub(); app.exit(0);
+let installing = null;
+function runInstaller(file, tries = 0) {
+  // Silent install, then the installer starts the app again. The current app quits so its files can be replaced —
+  // but only once the installer really started. Windows often refuses to run a freshly built installer for a few
+  // minutes while its antivirus checks it (EPERM): keep trying every 10 s instead of failing.
+  if (tries === 0) { if (installing) return; installing = file; }
+  let p = null;
+  try { p = spawn(file, ['/S', '--force-run'], { detached: true, stdio: 'ignore', windowsHide: true }); p.on('error', () => {}); } catch { p = null; }
+  if (p?.pid) { p.unref(); quitting = true; stopHub(); app.exit(0); return; }
+  if (tries === 0) toWindow({ type: 'toast', msg: 'Windows is still checking the new installer (this can take a few minutes). Agent Hub installs it as soon as Windows allows; keep working meanwhile.' });
+  if (tries < 60) { setTimeout(() => runInstaller(file, tries + 1), 10000); return; }
+  installing = null;
+  toWindow({ type: 'toast', error: true, msg: 'Windows did not let the installer run for 10 minutes. Try Install again later, or restart the computer first.' });
 }
 function installRelease(version, why) {
   const r = listReleases(RELEASES()).find(x => x.version === String(version));

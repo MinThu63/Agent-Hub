@@ -4,138 +4,171 @@
 
 # Agent Hub
 
-**Run parallel AI coding agents. See every commit live.**
+**Your own AI dev team on your desktop: a PM that plans, Claude agents that build in parallel, and you approve.**
 
+![Windows](https://img.shields.io/badge/Windows-desktop_app-0078D4?logo=windows&logoColor=white)
 ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 ![Three.js](https://img.shields.io/badge/Three.js-000000?logo=three.js&logoColor=white)
 ![Claude](https://img.shields.io/badge/Claude_Agent_SDK-D97757)
-
-<img src="docs/command.png" width="900" alt="Agent Hub command view" />
+![Docker](https://img.shields.io/badge/Docker-sandbox-2496ED?logo=docker&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-67_passing-brightgreen)
 
 </div>
 
-## Table of Contents
-
-- [Motivation](#motivation)
-- [Features](#features)
-- [Architecture](#architecture)
-- [Project Structure](#project-structure)
-- [Technical Highlights](#technical-highlights)
-- [Getting Started](#getting-started)
-- [Screenshots](#screenshots)
-- [Roadmap](#roadmap)
-- [License](#license)
-
 ---
 
-## Motivation
+## Contents
 
-Several AI agents on one repo means:
+- [Why](#why)
+- [How it works](#how-it-works)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Safety](#safety)
+- [Architecture](#architecture)
+- [Getting started](#getting-started)
+- [Project structure](#project-structure)
+- [Development](#development)
 
-- Conflicting edits
-- No visibility into progress
-- Permission prompts lost across terminals
+## Why
 
-**Agent Hub:** one agent per git worktree, one dashboard to watch, approve, and merge.
+Running several AI coding agents on real projects quickly gets messy: they edit the same files, their questions get lost
+across terminals, nobody knows what's finished, and "just merge it" is how bugs and leaked secrets reach `main`.
+
+Agent Hub turns that into a small team you manage:
+
+- **You talk to one PM.** It reads the project, breaks the work into tasks and proposes a plan.
+- **You approve.** One click starts the team; each agent works in its own git worktree and branch.
+- **The app does the merging, not the agents.** Tests, reviews, conflict checks and a secret scan stand between every
+  branch and `main`.
+- **It works for any project, including sensitive ones** (Docker sandbox, every command asks, nothing merges by itself),
+  and **from your phone** over Tailscale.
+
+## How it works
+
+```mermaid
+flowchart LR
+    You([You]) -- "Add a wishlist and fix checkout" --> PM[PM agent<br/>read-only]
+    PM -- proposes plan --> You
+    You -- approve --> W1[Agent<br/>feat/wishlist]
+    You -- approve --> W2[Agent<br/>fix/checkout-rounding]
+    You -- approve --> W3[QA agent<br/>test/cart]
+    W1 & W2 & W3 --> G{Merge gate<br/>tests · review · conflicts · secrets}
+    G -- passes --> M[(main)]
+    G -- fails --> W1
+```
+
+## Screenshots
+
+### Studio — your team at work
+
+The PM sits at the meeting table; each agent has a desk with its live terminal. The banner counts who is working, who
+needs you and what's merged. On the right, the PM's chat shows the request (*"Add dark mode and an offline cache for
+articles"*), the plan it proposed, and each task working on its own branch.
+
+<img src="docs/screenshots/studio.webp" alt="Studio view: PM and two working agents in a 3D office, with the PM chat and its approved plan" />
+
+### Settings — your rules, per project
+
+Everything on one screen: phone access, lessons the agents follow, sensitivity and the Docker sandbox; review, budgets,
+workers at once and a Claude model per role; autopilot, self-fixing, the test gate, a token budget and a setup check.
+
+<img src="docs/screenshots/settings.webp" alt="Settings for a project, laid out in three columns" />
 
 ## Features
 
 | | |
 |---|---|
-| **Parallel agents** | Claude agents, each isolated on its own branch and worktree |
-| **PM agent** | Plans the work, briefs workers, proposes merges |
-| **Live git graph** | Commits appear in real time |
-| **Reliable states** | Working, needs you, finished, stopped, paused; every change in an append-only log; tasks kept on disk |
-| **Claude usage limit** | Pauses every agent cleanly and resumes when your plan resets; plan usage in the top bar |
-| **Permission gate** | Approve or deny risky tool calls; QA workers may only touch tests |
-| **Sandbox** | Optional Docker sandbox: each agent sees only its folder and can reach nothing but Claude |
-| **Sensitivity levels** | Sensitive projects: sandbox always, every command asks, nothing merges or pushes by itself |
-| **Merge gate (code)** | Conflicts, tests, reviews, secrets in the diff and risky changes — only the app merges, never an agent |
-| **Budgets and Stop all** | Per-task time/token/turn budgets; one button stops every agent everywhere |
-| **Studio** | The team as a 3D office: desks, meetings, raised hands, paused agents asleep |
-| **Self-improvement** | Agent Hub works on its own repo; releases are tested and health-checked; bad versions roll back |
-| **Remote control** | Optional phone page over Tailscale only; sensitive projects are view-only |
-| **Desktop app** | Windows installer; no network port opened unless you turn on remote access |
+| **PM agent** | Plans with dependencies, briefs workers, watches progress and proposes next steps you approve in one click |
+| **Parallel agents** | Claude agents, each on its own branch and git worktree; builder and QA (tests-only) roles |
+| **Autopilot** | When an agent finishes: test, review, fix, and merge in dependency order — you're only pulled in when it's stuck |
+| **Merge gate** | Conflicts (`git merge-tree` dry run), tests, reviewer verdict, secret scan and risky-change flags, enforced in code |
+| **Images in chat** | Paste, drop or attach screenshots; the PM passes them on to the workers it plans |
+| **Usage limits** | Pauses every agent cleanly when your Claude plan's limit is hit, and resumes when it resets |
+| **Budgets & Stop all** | Per-task time, token and turn budgets; one button stops every agent in every project |
+| **Lessons** | Short notes the PM saves (or you add) when something went wrong; every agent gets them from then on |
+| **Getting smarter** | Each task's outcome is measured; a weekly retrospective proposes improvements to Agent Hub itself |
+| **Self-updating** | Agent Hub works on its own source; releases are tested and health-checked, bad versions roll back by themselves |
+| **Phone** | Chat with the PM, approve plans and commands, voice input, photos and push notifications — over Tailscale only |
+| **Views** | Command (3D mesh), Board (3D lanes), Studio (3D office), All agents, History; light and dark themes |
+
+## Safety
+
+Agent Hub is built to be pointed at real, even sensitive, code.
+
+- **No open ports.** The window, hub and project servers talk over private IPC. Remote access is opt-in and listens only
+  on the Tailscale address, with a hashed pairing token and lockout.
+- **Docker sandbox** (optional, always on for sensitive projects): each agent sees only its own folder and can reach
+  nothing but Claude through an allow-list proxy. Tests run with no network at all.
+- **Sensitivity levels.** Sensitive projects: sandbox always, every command asks, nothing merges or pushes by itself.
+- **Agents never merge.** Only the app merges, after the gate passes. Untrusted text from the repo is never treated as
+  instructions to the PM.
+- **Secrets stay local.** The sandbox sign-in is encrypted by Windows (DPAPI) and handed to agents in memory only.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    UI[Window<br/>Three.js] <-->|private IPC bridge| E[Electron main]
+    UI[Window<br/>Three.js UI] <-->|preload bridge| E[Electron main]
     E <-->|IPC| H[Hub]
-    H <-->|IPC| S1[Project server A]
-    H <-->|IPC| S2[Project server B]
+    H <-->|IPC| S1[Project server<br/>shop-web]
+    H <-->|IPC| S2[Project server<br/>api-server]
+    H -. HTTPS, Tailscale only .-> P[Phone]
     S1 --> C[Claude Agent SDK]
+    S1 --> D[Docker sandbox<br/>optional]
     S1 --> W[(Git worktrees<br/>one per agent)]
 ```
 
-## Project Structure
+- **One process per project**, so agents of different projects never mix and a crash stays contained.
+- **Append-only event log** per project: every state change, approval, merge and limit, kept on disk.
+- **Agent state machine** (working · needs you · done · stopped · paused) with restart recovery.
 
-```
-├── main.mjs      # Electron main process: window, app:// and preview:// addresses, hub process
-├── preload.cjs   # The only bridge between the window and the hub
-├── hub.mjs       # Project list; routes messages to project servers
-├── server.mjs    # Per-project: git state, agents, PM
-├── lib.mjs       # Pure helpers (command rules, previews, window policy), unit tested
-├── index.html    # Single-page UI (Three.js)
-├── test/         # npm test
-├── build/        # App icon
-├── concepts/     # Early UI explorations
-├── docs/         # Screenshots
-└── ROADMAP.md
-```
+## Getting started
 
-## Technical Highlights
-
-- **Isolation:** one git worktree and branch per agent
-- **Process isolation:** one server process per project, so agents never mix
-- **No open ports:** the window, hub and project servers talk over private IPC channels; a strict content policy blocks any network access from the window
-- **Permission gate:** file edits auto-accepted; shell commands wait for approval
-- **Conflict check:** `git merge-tree` dry run before every merge
-- **Persistence:** PM chat and workers restored after restart
-
-## Getting Started
-
-**Requires:** Git, Node.js (developed on v25), Claude Code signed in
+**Requires:** Windows, Git, Node.js, and Claude Code signed in (a Claude Pro/Max plan works; no API key needed).
 
 ```bash
 git clone https://github.com/MinThu63/Agent-Hub.git
 cd Agent-Hub
 npm install
 npm start          # opens the desktop app
-npm test           # unit and no-open-ports tests
 ```
 
-**Windows installer:** `npm run dist` (or Settings → Releases in Agent Hub's own project)
+Click **+ Project**, pick any git folder, and tell the PM what you want.
 
-**Optional — sandbox:** install Docker Desktop (WSL2), then in Settings → Sandbox press *Prepare sandbox* and paste a token from `claude setup-token` (stored encrypted by Windows). If Docker Desktop crashes on start with an error about `dockerInference`, turn off *Docker Model Runner* in its settings.
+**Installer:** open Agent Hub's own source as a project, then **Settings → Releases → Build a release**. Install it from
+the same list. (Build from inside Agent Hub, not from a terminal inside another packaged app — Windows would hide the
+files.)
 
-**Optional — remote control:** install Tailscale on this computer and your phone (same account), then Settings → Remote access → *Turn on* and open the pairing link on the phone.
+**Optional — sandbox:** install Docker Desktop (WSL2), then in **Settings → Sandbox** prepare the image and paste a token
+from `claude setup-token` (stored encrypted by Windows).
 
-## Screenshots
+**Optional — phone:** install Tailscale on the PC and phone (same account), then **Settings → Remote access → Turn on**
+and open the pairing link on the phone. Enabling HTTPS in Tailscale gives notifications and the mic.
 
-| Command | Board |
-|---|---|
-| <img src="docs/command.png" /> | <img src="docs/board.png" /> |
+## Project structure
 
-| Permission request | PM plan |
-|---|---|
-| <img src="docs/permission.png" /> | <img src="docs/pm-plan.png" /> |
+```
+├── main.mjs         # Electron main: window, app:// protocol, hub process, releases and rollback
+├── preload.cjs      # The only bridge between the window and the hub
+├── hub.mjs          # Project list; one server per project; phone access; notifications
+├── server.mjs       # Per project: git, agents, PM, merge gate, autopilot
+├── index.html       # Desktop UI (Three.js views)
+├── core/            # Plan validation, gate, sandbox, limits, metrics, lessons, web push, releases
+├── ui/              # Phone page, service worker, Studio
+├── sandbox/         # Docker image, git mask, allow-list proxy
+├── test/            # npm test (Node's test runner, with a stand-in engine — no Claude usage)
+└── docs/screenshots # Images used in this README
+```
 
-| Git history | Light theme |
-|---|---|
-| <img src="docs/graph.png" /> | <img src="docs/command-light.png" /> |
+## Development
 
-## Roadmap
+```bash
+npm test           # 67 tests: flows end to end, gate, sandbox, phone, releases, no-open-ports
+```
 
-**Done**
-- Live git graph, chat panel, per-file diffs
-- PM agent with plans and one-click approvals
-- Reviewer role and conflict-aware merge gate
-- Multi-project hub, 3D views, light and dark themes
-
-**Next:** ideas in [ROADMAP.md](ROADMAP.md)
+The tests use a stand-in engine (`test/fake-engine.mjs`), so they never use your Claude allowance. Sandbox tests skip
+when Docker Desktop isn't running. Ideas and history: [ROADMAP.md](ROADMAP.md).
 
 ## License
 

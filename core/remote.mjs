@@ -61,7 +61,7 @@ export function remoteAction(body, project) {
 }
 
 // opts: { ip, port, tokenHash, getState(), getChat(), getAgent(), act(projectId, msg), log(entry), page, csp,
-//         tls: { key, cert } | null, dnsName: 'minthu.tailXXXX.ts.net' | '',
+//         tls: { key, cert } | null, dnsName: 'mypc.tailnet-name.ts.net' | '',
 //         files: { '/sw.js': {type, body}, '/manifest.webmanifest': {…}, '/icon.png': {…} },
 //         push: { publicKey, subscribe(sub, who), unsubscribe(endpoint), test(endpoint) } }
 // With tls (a Tailscale HTTPS certificate) the page is served over https on the machine's Tailscale name: phones then

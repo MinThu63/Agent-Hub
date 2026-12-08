@@ -75,6 +75,119 @@ workers at once and a Claude model per role; autopilot, self-fixing, the test ga
 
 <img src="docs/screenshots/settings.webp" alt="Settings for a project, laid out in three columns" />
 
+### From earlier versions
+
+These come from before Agent Hub became Claude-only, so some workers are Gemini or DeepSeek. The views themselves
+work the same way today.
+
+#### Projects
+
+Each project has its own PM and its own team; the badge counts what needs you.
+
+<img src="docs/screenshots/2-projects.png" alt="Projects list" />
+
+#### The PM's plan
+
+Ask for something and the PM splits it into small, independent tasks, one agent and one branch each, and says what you'll get. Start them one by one or approve them all.
+
+<img src="docs/screenshots/1-pm-plan.png" alt="PM proposing a three-task plan with Start and Approve & start all buttons" />
+
+#### Command view with a team at work
+
+The PM in the middle, agents around it with their state (working, needs you, done). The PM's plan tracks each task and warns when two touch the same file; a permission request waits right in the chat. Below, the project history grows a line per branch.
+
+<img src="docs/command.png" alt="Command view: PM sphere with four agents, the plan in the PM chat and a pending permission" />
+
+#### The PM proposes the next steps
+
+When work finishes, the PM sums it up and proposes what to do next, here merging each branch, each one a click.
+
+<img src="docs/screenshots/3b-command-pm-proposals.png" alt="Command view with the PM proposing merges" />
+
+#### Light theme
+
+The same Command view in the light theme.
+
+<img src="docs/command-light.png" alt="Command view in the light theme" />
+
+#### Mission board, mid-work
+
+Each task moves from Planned to Working to Needs you to Merged. Permission requests and Review/Merge buttons sit right on the task.
+
+<img src="docs/board.png" alt="Mission board with tasks working, one asking permission and one ready to merge" />
+
+#### Mission board, ready to merge
+
+All three tasks finished; review each one or merge it, while the PM proposes the merges in its chat.
+
+<img src="docs/screenshots/3-board-merge-proposals.png" alt="Board with three finished tasks and PM merge proposals" />
+
+#### Mission board, merged
+
+After the merges, the tasks reach main.
+
+<img src="docs/screenshots/8-board-merged.png" alt="Board with all tasks merged" />
+
+#### A permission request
+
+An agent asks before running something outside its rules. Allow, deny, or type what it should do instead.
+
+<img src="docs/permission.png" alt="Agent chat asking permission to run npm install chart.js" />
+
+#### Talk to one agent
+
+Every agent has its own chat, next to the PM.
+
+<img src="docs/screenshots/5-agent-chat.png" alt="Chat with a single agent" />
+
+#### Changes and the merge gate
+
+Files changed and commits for a branch, an optional second opinion, and a merge button that only unlocks when it is safe.
+
+<img src="docs/screenshots/6-diff-review-merge.png" alt="Changes tab with diff, review and merge" />
+
+#### Second opinion
+
+Another model reviewed the agent's code and left a comment on a specific line.
+
+<img src="docs/screenshots/7-second-opinion.png" alt="Review comment on a line of code" />
+
+#### All agents
+
+Every project's team side by side, with one inbox for approvals from any project.
+
+<img src="docs/screenshots/4-all-agents.png" alt="All agents across projects" />
+
+#### Work merging into main
+
+Merged branches join main live on the project history strip.
+
+<img src="docs/screenshots/12-command-mesh.png" alt="Command view with branches merged into main on the history strip" />
+
+#### History while agents work
+
+The real Git graph, one colour per agent branch, before anything is merged.
+
+<img src="docs/graph.png" alt="Git graph with four agent branches" />
+
+#### History after the merges
+
+The same graph once the branches are merged into main.
+
+<img src="docs/screenshots/9-history.png" alt="Git graph with merge commits on main" />
+
+#### Usage
+
+Tokens and time per agent type.
+
+<img src="docs/screenshots/10-usage.png" alt="Usage per agent type" />
+
+#### Legend
+
+What every ring and symbol means.
+
+<img src="docs/screenshots/11-legend.png" alt="Legend of rings and symbols" />
+
 ## Features
 
 | | |
